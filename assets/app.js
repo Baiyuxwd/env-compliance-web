@@ -1,4 +1,4 @@
-/* 绿鉴 · 环境合规与监测工具台 —— 前端交互层
+/* 清源 · 环境合规与监测工具台 —— 前端交互层
  * 所有计算均在浏览器本地完成：核心逻辑来自 env.bundle.js（window.EnvCore）。
  */
 (function () {
@@ -1494,7 +1494,7 @@
     return d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + '-' + pad2(d.getHours()) + pad2(d.getMinutes());
   }
   function safeFileName(name) {
-    return String(name || '绿鉴报告').replace(/[\\/:*?"<>|]/g, '').replace(/\s+/g, '-');
+    return String(name || '清源报告').replace(/[\\/:*?"<>|]/g, '').replace(/\s+/g, '-');
   }
 
   function buildPipelineText(result, opts) {
@@ -1536,7 +1536,7 @@
       '<div class="steps-wrap">' + cards + '</div>' + notes +
       '<div class="result-disclaimer">' + esc(localizedDisclaimer) + '</div>';
     panel._copyText = buildPipelineText(result, opts);
-    panel._filename = safeFileName('绿鉴-' + opts.title + '-' + dateStamp() + '.txt');
+    panel._filename = safeFileName(pickLang('清源-', 'ClearSource-', '清源-') + opts.title + '-' + dateStamp() + '.txt');
   }
 
   function renderSingleToolResult(panel, tool, args, value, text, ms) {
@@ -1556,7 +1556,7 @@
       '<details class="step-args"><summary>' + esc(copyLabel) + '</summary><pre>' + esc(JSON.stringify(args, null, 2)) + '</pre></details></div></article></div>' +
       '<div class="result-disclaimer">' + esc(localizedDisclaimer) + '</div>';
     panel._copyText = displayText + '\n\n—— ' + displayLabel + ' · ' + formatDateTime() + '\n' + localizedDisclaimer;
-    panel._filename = safeFileName('GreenLens-' + displayLabel + '-' + dateStamp() + '.txt');
+    panel._filename = safeFileName(pickLang('清源-', 'ClearSource-', '清源-') + displayLabel + '-' + dateStamp() + '.txt');
   }
 
   /* ------------------------------ run actions ------------------------------ */
@@ -1805,7 +1805,7 @@
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = host._filename || '绿鉴报告.txt';
+      a.download = host._filename || pickLang('清源报告.txt', 'ClearSource-Report.txt', '清源レポート.txt');
       document.body.appendChild(a);
       a.click();
       a.remove();

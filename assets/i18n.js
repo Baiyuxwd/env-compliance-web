@@ -1,4 +1,4 @@
-/* 绿鉴 · 多语言与法域适配层
+/* 清源 · 多语言与法域适配层
  * - 自动检测浏览器语言，并据此选择默认法域（CN/US/EU/GB/JP/CA/AU/INT）
  * - 界面文字在渲染后按词典本地化（中文为源语言，DOM 的 value 始终保持规范值）
  * - 语言与法域可手动切换并记忆；core 计算层与 DSH 插件逻辑不改动
@@ -273,7 +273,7 @@
   function localizeMeta() {
     try {
       var title = document.querySelector('title');
-      if (title) localizeTextNode(title.firstChild || title.appendChild(document.createTextNode('绿鉴 · 环境合规工作台')));
+      if (title) localizeTextNode(title.firstChild || title.appendChild(document.createTextNode('清源 · 环境合规工作台')));
       var desc = document.querySelector('meta[name="description"]');
       if (desc) localizeElementAttrs(desc);
     } catch (e) { /* ignore */ }

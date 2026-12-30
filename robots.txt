@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://baiyuxwd.github.io/env-compliance-web/sitemap.xml
