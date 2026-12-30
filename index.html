@@ -1,0 +1,409 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="绿鉴 · 环境合规工作台：基于中国现行生态环境法规与标准的本地计算网页，覆盖项目环境合规、环境监测、碳排放核算与危险废物查询。" />
+  <title>绿鉴 · 环境合规工作台</title>
+  <link rel="icon" type="image/svg+xml" href="assets/favicon.svg" />
+  <link rel="stylesheet" href="assets/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="主导航">
+      <a class="brand" href="#overview" data-view="overview" aria-label="绿鉴首页">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 48 48" fill="none">
+            <rect width="48" height="48" rx="14" fill="#CFE580"/>
+            <path d="M15 27.5c6.8-.4 12.3-4.6 16.2-12.6 1.2 8.8-2.6 16.2-10.2 19.1-3.1 1.2-6.1.4-8.2-1.8 1 8.2 3.3 13.1 7.8 16.8" stroke="#103B32" stroke-width="2.6" stroke-linecap="round"/>
+            <path d="M12.5 36.5c5.5.1 10.6-2.5 15.2-7.7" stroke="#103B32" stroke-width="2.6" stroke-linecap="round"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <strong>绿鉴</strong>
+          <small>环境合规工作台</small>
+        </span>
+      </a>
+
+      <div class="nav-label">工作空间</div>
+      <nav class="nav" id="main-nav">
+        <button class="nav-item is-active" type="button" data-view="overview">
+          <span class="nav-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M4 13.5 12 5l8 8.5M6.5 11.5V20h11v-8.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </span>
+          <span class="nav-copy"><b>总览</b><small>工作台首页</small></span>
+        </button>
+        <button class="nav-item" type="button" data-view="project">
+          <span class="nav-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M6 3.5h9l3 3V20.5H6z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9 11h6M9 14.5h6M9 18h4M15 3.5v3h3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          </span>
+          <span class="nav-copy"><b>项目合规</b><small>环评 · 许可 · 固废 · 碳</small></span>
+        </button>
+        <button class="nav-item" type="button" data-view="monitoring">
+          <span class="nav-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M4 19h16M6 15.5 10 11l3 2.5L18.5 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18.5" cy="7" r="1.5" fill="currentColor"/><path d="M5 7.5h4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          </span>
+          <span class="nav-copy"><b>监测与碳核算</b><small>水 · 气 · 声 · 室内 · 碳</small></span>
+        </button>
+        <button class="nav-item" type="button" data-view="tools">
+          <span class="nav-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5" stroke="currentColor" stroke-width="1.7"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5" stroke="currentColor" stroke-width="1.7"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5" stroke="currentColor" stroke-width="1.7"/><path d="M17 13.5v6.5M13.75 16.75h6.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          </span>
+          <span class="nav-copy"><b>单工具库</b><small>15 项工具，按需调用</small></span>
+        </button>
+        <button class="nav-item" type="button" data-view="standards">
+          <span class="nav-ico" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none"><path d="M5 5.5c2.7 0 4.8.8 7 2.3 2.2-1.5 4.3-2.3 7-2.3v12.3c-2.7 0-4.8.8-7 2.2-2.2-1.4-4.3-2.2-7-2.2z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M12 7.8v12.2" stroke="currentColor" stroke-width="1.7"/></svg>
+          </span>
+          <span class="nav-copy"><b>数据与标准</b><small>依据、口径与边界</small></span>
+        </button>
+      </nav>
+
+      <div class="sidebar-card">
+        <div class="status-line"><i class="pulse-dot"></i><span>本地计算 · 无需上传</span></div>
+        <p>输入数据只在当前浏览器中计算，不会发送到任何服务器。</p>
+        <div class="sidebar-meta">
+          <span>数据基准</span><b data-data-asof>2026.12</b>
+        </div>
+      </div>
+      <div class="sidebar-foot">绿鉴 Web Edition · v1.0</div>
+    </aside>
+
+    <div class="sidebar-scrim" id="sidebar-scrim"></div>
+
+    <div class="main-wrap">
+      <header class="topbar">
+        <button class="menu-btn" id="menu-toggle" type="button" aria-label="打开导航">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+        <div class="crumbs">
+          <span class="crumb-root">绿鉴工作台</span>
+          <span class="crumb-sep">/</span>
+          <span id="crumb-page">总览</span>
+        </div>
+        <div class="topbar-actions">
+          <span class="local-pill"><i class="pulse-dot dark"></i>浏览器本地运行</span>
+          <button class="top-help" type="button" data-goto="standards">数据口径</button>
+        </div>
+      </header>
+
+      <main id="main">
+        <!-- ============================== 总览 ============================== -->
+        <section class="view is-active" id="view-overview" data-view="overview">
+          <div class="hero">
+            <div class="hero-copy">
+              <div class="eyebrow light">ENVIRONMENTAL COMPLIANCE · CHINA</div>
+              <h1>把环境合规，<br />变成一次<span>清晰的判断。</span></h1>
+              <p class="hero-lead">面向项目、监测与碳管理的本地计算工作台。输入数据，逐项对照现行法规与标准，得到一条条有依据、可追溯的初步结论。</p>
+              <div class="hero-actions">
+                <button class="btn btn-lime" type="button" data-scenario="project">
+                  <span>体验项目合规示例</span>
+                  <span class="btn-arrow">→</span>
+                </button>
+                <button class="btn btn-ghost" type="button" data-goto="monitoring">打开监测流水线</button>
+              </div>
+              <div class="hero-trust">
+                <span><i>✓</i> 15 项环境工具</span>
+                <span><i>✓</i> 2 条编排流水线</span>
+                <span><i>✓</i> 0 数据上传</span>
+              </div>
+            </div>
+
+            <div class="hero-visual" aria-hidden="true">
+              <div class="mock-report">
+                <div class="mock-head">
+                  <div>
+                    <span class="mock-kicker">COMPLIANCE CHECK</span>
+                    <strong>项目环境合规体检单</strong>
+                  </div>
+                  <span class="mock-badge">示例</span>
+                </div>
+                <div class="mock-score">
+                  <div class="mock-ring"><b>8</b><span>/ 8</span></div>
+                  <div class="mock-score-copy">
+                    <strong>步骤全部完成</strong>
+                    <small>8 项成功 · 0 项失败 · 0 项缺失</small>
+                    <div class="mock-bar"><i></i></div>
+                  </div>
+                </div>
+                <ul class="mock-list">
+                  <li><span class="m-dot ok">✓</span><span>环评分类与办理流程</span><em>已生成</em></li>
+                  <li><span class="m-dot ok">✓</span><span>排污许可管理类别</span><em>简化管理</em></li>
+                  <li><span class="m-dot ok">✓</span><span>危险废物名录查询</span><em>命中 2 条</em></li>
+                  <li><span class="m-dot ok">✓</span><span>温室气体排放核算</span><em>范围 2</em></li>
+                  <li><span class="m-dot warn">i</span><span>碳排放权交易履约</span><em>义务清单</em></li>
+                </ul>
+                <div class="mock-foot"><span class="pulse-dot dark"></span>所有计算在浏览器本地完成</div>
+              </div>
+              <div class="float-chip chip-a"><span class="chip-ico">AQI</span><div><small>空气质量指数</small><b>83 · 良</b></div></div>
+              <div class="float-chip chip-b"><span class="chip-ico green">水</span><div><small>污水 COD · 一级</small><b>达标 · 0.8×限值</b></div></div>
+            </div>
+          </div>
+
+          <div class="stat-grid" aria-label="工作台数据">
+            <div class="stat-card">
+              <span class="stat-no">01</span>
+              <strong>15</strong>
+              <b>项环境工具</b>
+              <small>覆盖碳、水、气、声、固废与法规</small>
+            </div>
+            <div class="stat-card">
+              <span class="stat-no">02</span>
+              <strong>2</strong>
+              <b>条合规流水线</b>
+              <small>项目合规 8 步 · 监测评价多介质</small>
+            </div>
+            <div class="stat-card">
+              <span class="stat-no">03</span>
+              <strong>12</strong>
+              <b>项现行依据</b>
+              <small>法律、行政法规、标准与名录</small>
+            </div>
+            <div class="stat-card accent">
+              <span class="stat-no">04</span>
+              <strong>100<small>%</small></strong>
+              <b>浏览器本地计算</b>
+              <small>不上传、不留存、随开随用</small>
+            </div>
+          </div>
+
+          <div class="section-heading">
+            <div>
+              <span class="eyebrow">START HERE</span>
+              <h2>三条路径，找到你要的答案</h2>
+            </div>
+            <p>不必先想清楚该用哪个工具。选一个最接近的场景，填入数据即可开始。</p>
+          </div>
+          <div class="scenario-grid">
+            <article class="scenario-card">
+              <div class="scenario-top">
+                <span class="scenario-ico green">
+                  <svg viewBox="0 0 24 24" fill="none"><path d="M5 20V9l7-5 7 5v11" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9.5 20v-5.5h5V20M9 10.5h.01M15 10.5h.01" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                </span>
+                <span class="scenario-tag">WORKFLOW 01</span>
+              </div>
+              <h3>项目要办哪些环保手续？</h3>
+              <p>从环评分类、排污许可到固废危废、应急预案，再到碳核算与法规检索，一次运行给出 8 个步骤的清单与提示。</p>
+              <div class="tag-row"><span>环评</span><span>排污许可</span><span>固废危废</span><span>应急预案</span><span>碳市场</span></div>
+              <div class="scenario-actions">
+                <button class="btn btn-dark" type="button" data-scenario="project">用示例运行 <span>→</span></button>
+                <button class="text-btn" type="button" data-goto="project">自定义输入</button>
+              </div>
+            </article>
+            <article class="scenario-card">
+              <div class="scenario-top">
+                <span class="scenario-ico blue">
+                  <svg viewBox="0 0 24 24" fill="none"><path d="M4 18.5h16M5.5 15l4-5 3.2 2.7 5.3-7.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><circle cx="18" cy="5.5" r="1.6" fill="currentColor"/></svg>
+                </span>
+                <span class="scenario-tag">WORKFLOW 02</span>
+              </div>
+              <h3>一次提交，评价多个介质</h3>
+              <p>把废水、噪声、AQI、地表水、地下水与室内空气数据放在一起，逐项判定并汇总；AQI 还能自动派生六项达标判定。</p>
+              <div class="tag-row"><span>废水</span><span>噪声</span><span>AQI</span><span>地表水</span><span>地下水</span><span>室内空气</span></div>
+              <div class="scenario-actions">
+                <button class="btn btn-dark" type="button" data-scenario="monitoring">用示例运行 <span>→</span></button>
+                <button class="text-btn" type="button" data-goto="monitoring">自定义输入</button>
+              </div>
+            </article>
+            <article class="scenario-card">
+              <div class="scenario-top">
+                <span class="scenario-ico amber">
+                  <svg viewBox="0 0 24 24" fill="none"><path d="M9 4.5h6l1 2.5h2.5V20H5.5V7H8z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M9 12h6M9 15.5h4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M12 7v1.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+                </span>
+                <span class="scenario-tag">TOOLKIT</span>
+              </div>
+              <h3>只想快速查一项？</h3>
+              <p>打开单工具库，直接调用 15 项工具中的任意一个：查一个危废代码、算一次 AQI，或判定一项监测指标。</p>
+              <div class="tag-row"><span>危废速查</span><span>AQI</span><span>碳核算</span><span>法规检索</span><span>超标判定</span></div>
+              <div class="scenario-actions">
+                <button class="btn btn-dark" type="button" data-goto="tools">打开单工具库 <span>→</span></button>
+                <button class="text-btn" type="button" data-tool-shortcut="hazardous_waste_lookup">试试查“废机油”</button>
+              </div>
+            </article>
+          </div>
+
+          <div class="recent-panel panel" id="recent-panel">
+            <div class="panel-heading">
+              <div>
+                <span class="eyebrow">RECENT RUNS</span>
+                <h3>最近运行</h3>
+              </div>
+              <button class="text-btn" type="button" id="clear-history">清除记录</button>
+            </div>
+            <div id="recent-list" class="recent-list"></div>
+          </div>
+
+          <div class="boundary-note">
+            <span class="boundary-ico">!</span>
+            <div>
+              <b>先说明边界</b>
+              <p>本工作台输出为合规辅助信息与初步判断，不构成法律意见，也不替代环评审批、排污许可、监测、核查、验收等法定程序或专业技术判断。法规、标准、名录与排放因子可能更新，请以官方现行有效文本、许可证、批复及主管部门要求为准。</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============================== 项目合规 ============================== -->
+        <section class="view" id="view-project" data-view="project">
+          <div class="page-head">
+            <div>
+              <span class="eyebrow">WORKFLOW 01 · PROJECT COMPLIANCE</span>
+              <h1>项目环境合规流水线</h1>
+              <p>按固定顺序调用 8 类环境工具，把一个项目要办的事、要交的材料和要关注的碳义务梳理出来。未填写的可选步骤会自动跳过并说明。</p>
+            </div>
+            <div class="page-head-badge">
+              <span>8</span>
+              <div><b>个步骤</b><small>可跳过 · 不阻断</small></div>
+            </div>
+          </div>
+          <div class="flow-strip" aria-label="项目流水线步骤">
+            <span class="flow-label">执行顺序</span>
+            <div class="flow-chips">
+              <span>环评</span><i>→</i><span>排污许可</span><i>→</i><span>危废查询</span><i>→</i><span>固废清单</span><i>→</i><span>应急预案</span><i>→</i><span>碳核算</span><i>→</i><span>碳市场</span><i>→</i><span>法规检索</span>
+            </div>
+          </div>
+          <div class="workspace-grid">
+            <div class="panel form-panel">
+              <div class="form-panel-head">
+                <div>
+                  <h3>填写项目信息</h3>
+                  <p>只有第一、二部分会影响基础清单；碳、法规等可选信息可留空。</p>
+                </div>
+                <span class="form-step-count" id="project-filled">已填 0 项</span>
+              </div>
+              <form id="project-form" class="toolform" autocomplete="off" novalidate></form>
+              <div class="run-bar">
+                <button type="button" class="btn btn-quiet" id="project-example">载入示例</button>
+                <button type="button" class="btn btn-quiet" id="project-reset">清空</button>
+                <button type="submit" form="project-form" class="btn btn-primary btn-run" id="project-run">
+                  <span class="run-label">运行项目合规流水线</span><span class="run-arrow">→</span>
+                </button>
+              </div>
+            </div>
+            <div class="panel result-panel" id="project-result" aria-live="polite"></div>
+          </div>
+        </section>
+
+        <!-- ============================== 监测与碳核算 ============================== -->
+        <section class="view" id="view-monitoring" data-view="monitoring">
+          <div class="page-head">
+            <div>
+              <span class="eyebrow">WORKFLOW 02 · MONITORING &amp; CARBON</span>
+              <h1>环境监测与碳核算流水线</h1>
+              <p>一次提交多个介质的监测数据，逐项判定、分步汇总。每一步相互独立：某项失败不会阻止其余介质继续评价。</p>
+            </div>
+            <div class="page-head-badge">
+              <span>10</span>
+              <div><b>类步骤</b><small>逐项评价 · 按需填写</small></div>
+            </div>
+          </div>
+          <div class="flow-strip" aria-label="监测流水线步骤">
+            <span class="flow-label">执行顺序</span>
+            <div class="flow-chips">
+              <span>碳管理</span><i>→</i><span>污水 / 噪声</span><i>→</i><span>AQI → 空气达标</span><i>→</i><span>地表水</span><i>→</i><span>地下水</span><i>→</i><span>室内空气</span><i>→</i><span>危废查询</span>
+            </div>
+          </div>
+          <div class="workspace-grid">
+            <div class="panel form-panel">
+              <div class="form-panel-head">
+                <div>
+                  <h3>填写监测数据</h3>
+                  <p>按需展开并填写任意部分。每项至少需要一组数据；行可以随时增删。</p>
+                </div>
+                <span class="form-step-count" id="monitoring-filled">已填 0 项</span>
+              </div>
+              <form id="monitoring-form" class="toolform" autocomplete="off" novalidate></form>
+              <div class="run-bar">
+                <button type="button" class="btn btn-quiet" id="monitoring-example">载入示例</button>
+                <button type="button" class="btn btn-quiet" id="monitoring-reset">清空</button>
+                <button type="submit" form="monitoring-form" class="btn btn-primary btn-run" id="monitoring-run">
+                  <span class="run-label">运行监测与碳核算流水线</span><span class="run-arrow">→</span>
+                </button>
+              </div>
+            </div>
+            <div class="panel result-panel" id="monitoring-result" aria-live="polite"></div>
+          </div>
+        </section>
+
+        <!-- ============================== 单工具库 ============================== -->
+        <section class="view" id="view-tools" data-view="tools">
+          <div class="page-head">
+            <div>
+              <span class="eyebrow">ENVIRONMENT TOOLKIT</span>
+              <h1>单工具库</h1>
+              <p>15 项工具，每一项都能独立使用。表单根据工具参数自动生成，输入后立即在本地得到结论与说明。</p>
+            </div>
+            <div class="page-head-badge">
+              <span>15</span>
+              <div><b>项工具</b><small>即开即用</small></div>
+            </div>
+          </div>
+          <div class="tool-layout">
+            <aside class="panel tool-nav" id="tool-nav" aria-label="工具列表"></aside>
+            <div class="panel tool-workspace" id="tool-workspace" aria-live="polite"></div>
+          </div>
+        </section>
+
+        <!-- ============================== 数据与标准 ============================== -->
+        <section class="view" id="view-standards" data-view="standards">
+          <div class="page-head">
+            <div>
+              <span class="eyebrow">DATA BASIS &amp; BOUNDARIES</span>
+              <h1>数据与标准</h1>
+              <p>每一条结论背后都应该有出处。这里列出工作台内置的主要依据、有效状态与计算边界。</p>
+            </div>
+            <div class="page-head-badge">
+              <span>2026.12</span>
+              <div><b>数据基准</b><small>更新至该时点</small></div>
+            </div>
+          </div>
+          <div id="standards-grid" class="standard-grid"></div>
+          <div class="two-col-info">
+            <div class="panel info-card">
+              <span class="eyebrow">HOW IT WORKS</span>
+              <h3>计算口径</h3>
+              <ul class="check-list">
+                <li><i>01</i><div><b>空气</b><span>GB 3095-2026 区分“过渡阶段”和“全面实施”两套限值；未指定阶段时按过渡阶段判定。</span></div></li>
+                <li><i>02</i><div><b>AQI</b><span>HJ 633-2026：浓度按 GB/T 8170 修约后线性插值，分指数与 AQI 一律向上进位取整。</span></div></li>
+                <li><i>03</i><div><b>水与噪声</b><span>地表水按 GB 3838-2002 类别限值；污水按 GB 8978-1996 级别限值；噪声按 GB 12348-2008 功能区与昼夜时段。</span></div></li>
+                <li><i>04</i><div><b>地下水</b><span>GB/T 14848-2017 表 1 常规指标单指标分类，覆盖 17 项，不含毒理学有机物、非常规指标与放射性。</span></div></li>
+                <li><i>05</i><div><b>碳核算</b><span>活动数据 × 排放因子逐项计算；外购电力可使用内置全国或区域电网因子，其余活动需自行提供因子及来源。</span></div></li>
+                <li><i>06</i><div><b>危废与法规</b><span>危险废物为 2025 年版名录常见条目摘录；法规检索为要点摘录与关键词匹配，不是官方全文数据库。</span></div></li>
+              </ul>
+            </div>
+            <div class="panel info-card warm">
+              <span class="eyebrow">BOUNDARIES</span>
+              <h3>使用前请知悉</h3>
+              <ul class="dot-list">
+                <li>结果为初步筛查与计算，不构成法律意见、行政许可或验收结论。</li>
+                <li>行业排放标准、地方标准、排污许可证与环评批复可能严于综合标准；有更严要求时，应从其规定。</li>
+                <li>空气与水质判定的指标覆盖有限，未列出的污染物不代表无需考虑。</li>
+                <li>网上检索不到危险废物条目，不能作为“不属于危险废物”的依据；须结合行业、工艺、物质特性和名录原文确认。</li>
+                <li>碳排放因子具有年份与区域属性；用于正式核查或披露前，请核对最新官方因子与核算指南。</li>
+                <li>所有计算都在当前浏览器内完成；刷新页面后表单数据不保留，最近运行仅保存本次会话摘要（如浏览器支持）。</li>
+              </ul>
+              <div class="official-tip">
+                <b>官方核验入口</b>
+                <a href="https://www.mee.gov.cn/ywgz/fgbz/" target="_blank" rel="noopener">生态环境部 · 法规与标准 ↗</a>
+                <a href="https://openstd.samr.gov.cn/bzgk/std/" target="_blank" rel="noopener">国家标准全文公开系统 ↗</a>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer class="site-footer">
+        <span>绿鉴 · 环境合规工作台</span>
+        <span class="footer-dot"></span>
+        <span>本地计算，不上传数据</span>
+        <span class="footer-dot"></span>
+        <span>初步结论不替代法定程序与专业判断</span>
+      </footer>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <noscript><div class="noscript">本工作台需要启用 JavaScript 才能在浏览器本地完成计算。</div></noscript>
+  <script src="assets/env.bundle.js"></script>
+  <script src="assets/app.js"></script>
+</body>
+</html>
