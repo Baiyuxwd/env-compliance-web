@@ -18,7 +18,91 @@
 
   const DATA = core.data;
   const DISCLAIMER = DATA.DISCLAIMER || '本工具输出为初步合规辅助信息，不构成法律意见；请以官方现行有效文本及主管部门要求为准。';
+  const JURISDICTION_NOTE_ZH = '技术判定与项目合规模块依据中国大陆现行法规和标准（GB、HJ 等）；法规检索与法域法规库已按当地筛选。非中国大陆法域下，除法规检索外的合规结果仅供参考，不构成当地法律意见。';
   const TOOL_BY_NAME = new Map(core.tools.map((t) => [t.name, t]));
+  const I18N = window.EnvLang || null;
+
+  function currentLang() {
+    return I18N ? I18N.getLanguage() : 'zh';
+  }
+
+  function currentJurisdiction() {
+    return I18N ? I18N.getJurisdiction() : 'CN';
+  }
+
+  function pickLang(zh, en, ja) {
+    const l = currentLang();
+    return l === 'en' ? en : l === 'ja' ? ja : zh;
+  }
+
+  /** 把一段报告文本按当前界面语言转换；未提供目标语言翻译器时回退到英文，再回退原文。 */
+  function localizeReportText(text) {
+    if (!text || currentLang() === 'zh') return text;
+    const l = currentLang();
+    const tr = window.ReportI18n || {};
+    try {
+      if (l === 'ja' && typeof tr.translateReportToJapanese === 'function') return tr.translateReportToJapanese(text);
+      if (typeof tr.translateReportToEnglish === 'function') return tr.translateReportToEnglish(text);
+      if (typeof tr.translateReportToJapanese === 'function') return tr.translateReportToJapanese(text);
+    } catch (err) {
+      return text;
+    }
+    return text;
+  }
+
+  /* 日本語UI・日本法域では、内蔵の日本法令パックを日本語の要約で表示する。 */
+  function renderJapaneseJpLaw(r) {
+    const ja = window.JP_LAW_JA || { entries: {}, sources: {} };
+    const lines = ['【環境法令要点検索】クエリ：「' + r.query + '」｜法域：日本 (JP)｜出所：現地法令パック（全法令）｜該当 ' + r.totalMatched + ' 件、表示 ' + r.returned + ' 件（収録 ' + r.availableEntries + ' 件）｜基準：' + r.asOf];
+    r.results.forEach((e, i) => {
+      const j = (ja.entries && ja.entries[e.id]) || {};
+      const title = j.title || e.title;
+      const law = j.law || e.law;
+      const article = j.article || e.article;
+      const text = j.text || e.text;
+      lines.push('\n' + (i + 1) + '. ' + title + '（' + law + ' ' + article + '）[' + e.id + ']');
+      lines.push(text);
+    });
+    if (!r.results.length) lines.push('\n' + (ja.noHit || r.note));
+    else lines.push('\n説明：' + (ja.note || r.note));
+    lines.push('公式出典：');
+    const pack = lawPack('JP');
+    const sourceIdByUrl = new Map(((pack && pack.sources) || []).map((s) => [s.url, s.id]));
+    r.officialSources.forEach((s) => {
+      const sid = sourceIdByUrl.get(s.url);
+      const jpName = sid && ja.sources ? ja.sources[sid] : '';
+      lines.push('- ' + (jpName || s.name) + ' ' + (s.url || ''));
+    });
+    lines.push(ja.disclaimer || r.disclaimer);
+    return lines.join('\n');
+  }
+
+  (function decorateLawTool() {
+    const lawTool = TOOL_BY_NAME.get('env_law_search');
+    if (!lawTool || !lawTool.output || typeof lawTool.output.render !== 'function') return;
+    const originalRender = lawTool.output.render;
+    const wrapped = Object.assign({}, lawTool, {
+      output: Object.assign({}, lawTool.output, {
+        render(args, r) {
+          if (currentLang() === 'ja' && r && r.jurisdiction === 'JP' && window.JP_LAW_JA) {
+            return [{ type: 'text', text: renderJapaneseJpLaw(r) }];
+          }
+          return originalRender(args, r);
+        },
+      }),
+    });
+    TOOL_BY_NAME.set('env_law_search', wrapped);
+  })();
+
+  function lawPack(jur) {
+    return (core.laws && core.laws.LAW_PACKS && core.laws.LAW_PACKS[jur]) || null;
+  }
+
+  function lawSourceLabel(s) {
+    if (currentLang() === 'zh') return s.titleZh || s.title;
+    if (currentLang() === 'ja' && s.id && window.JP_LAW_JA && window.JP_LAW_JA.sources && window.JP_LAW_JA.sources[s.id]) return window.JP_LAW_JA.sources[s.id];
+    return s.title;
+  }
 
   /* ------------------------------ local runtime ------------------------------ */
 
@@ -185,6 +269,104 @@
   ];
   const LAW_SOURCE_FOR_TOOL_OPTIONS = [['all', '最新环境法规（默认，全部）']].concat(LAW_SOURCE_OPTIONS);
 
+  /* 各法域“当地最新法规”检索主题：CN 使用中文主题；其他法域的要点库为英文，检索词用英文。 */
+  const LAW_QUERY_BY_JUR = {
+    US: ['air permit', 'water discharge', 'waste', 'emergency', 'eia', 'drinking water', 'climate'],
+    EU: ['carbon market', 'CBAM', 'industrial emissions', 'waste', 'water', 'air', 'eia'],
+    GB: ['climate', 'permit', 'waste', 'water', 'land', 'carbon market'],
+    JP: ['climate', 'air', 'water', 'waste', 'eia'],
+    CA: ['impact assessment', 'carbon', 'water', 'species', 'emergency'],
+    AU: ['eia', 'carbon', 'waste', 'water', 'climate'],
+    INT: ['climate', 'waste', 'ozone', 'biodiversity', 'management', 'inventory', 'carbon'],
+  };
+
+  function lawQueryOptions(jur) {
+    if (jur === 'CN') return LAW_OPTIONS;
+    return (LAW_QUERY_BY_JUR[jur] || LAW_QUERY_BY_JUR.INT).map((q) => [q, q]);
+  }
+
+  function lawSectionMeta(jur) {
+    if (jur === 'CN') {
+      return {
+        title: pickLang('法规检索（可选）', 'Legal search (optional)', '法令検索（任意）'),
+        subtitle: pickLang('生态环境法典与碳市场条例要点', 'Eco-Environment Code & carbon market rules', '生態環境法典・炭素市場条例の要点'),
+      };
+    }
+    const name = I18N ? I18N.jurisdictionName(jur) : jur;
+    return {
+      title: pickLang('当地最新法规检索（可选）', 'Latest local legal search (optional)', '現地最新法令の検索（任意）'),
+      subtitle: pickLang(name + ' · 当地最新法规要点库', name + ' · latest local law pack', name + '・現地最新法令パック'),
+    };
+  }
+
+  function lawPackNote(jur) {
+    const pack = lawPack(jur);
+    if (!pack) return '';
+    const name = I18N ? I18N.jurisdictionName(jur) : jur;
+    const n = pack.entries.length;
+    const asOf = pack.asOf || '2026-12';
+    if (jur === 'CN') {
+      return pickLang(
+        '当前法域：' + name + '。默认使用《生态环境法典》（2026-08-15 施行）与《碳排放权交易管理暂行条例（2026 年修订）》要点库，共 ' + n + ' 条，基准 ' + asOf + '。',
+        'Current jurisdiction: ' + name + '. Using the key-point packs of the Eco-Environment Code (in force 15 Aug 2026) and the Carbon Emissions Trading Regulation (2026 revision), ' + n + ' entries, as of ' + asOf + '.',
+        '現在の法域：' + name + '。『生態環境法典』（2026年8月15日施行）と『炭素排出権取引管理条例（2026年改正）』の要点パック（全' + n + '件、基準 ' + asOf + '）を使用します。'
+      );
+    }
+    return pickLang(
+      '当前法域：' + name + '。已筛选当地最新法规要点库（' + n + ' 条，基准 ' + asOf + '），检索仅在该法域内进行。',
+      'Current jurisdiction: ' + name + '. Filtered to the latest local law pack (' + n + ' key points, as of ' + asOf + '); searches are limited to this jurisdiction.',
+      '現在の法域：' + name + '。現地の最新法令パック（要点' + n + '件、基準 ' + asOf + '）に絞り込み、この法域内のみを検索します。'
+    );
+  }
+
+  function lawSourceLabel(v, jur) {
+    if (jur !== 'CN') return pickLang('全部当地法规', 'All local laws', '現地の全法令');
+    if (v === 'code') return pickLang('生态环境法典（2026-08-15 施行）', 'Eco-Environment Code (in force 15 Aug 2026)', '生態環境法典（2026年8月15日施行）');
+    if (v === 'carbon') return pickLang('碳排放权交易管理暂行条例（2026 年修订）', 'Carbon Emissions Trading Regulation (2026 revision)', '炭素排出権取引管理条例（2026年改正）');
+    return pickLang('最新环境法规（默认，全部）', 'Latest environmental laws (default, all)', '最新環境法令（既定・すべて）');
+  }
+
+  function lawOfficialLinks(jur) {
+    const pack = lawPack(jur);
+    if (!pack || !Array.isArray(pack.sources) || !pack.sources.length) return '';
+    const nameOf = (s) => lawSourceLabel(s);
+    return '<div class="law-official-links"><b>' + esc(pickLang('官方核验入口', 'Official sources', '公式情報')) + '</b>' +
+      pack.sources.map((s) => '<a href="' + esc(s.url) + '" target="_blank" rel="noopener">' + esc(nameOf(s)) + ' ↗</a>').join('') + '</div>';
+  }
+
+  function lawProjectFieldsHtml(jur) {
+    const isCN = jur === 'CN';
+    const sourceField = isCN
+      ? fieldHtml({
+        label: pickLang('适用法律（默认最新环境法规）', 'Applicable laws (latest by default)', '適用法令（既定で最新）'),
+        attrValue: 'p.law.sources', type: 'checks', options: [
+          ['code', pickLang('最新 · 生态环境法典（2026-08-15 施行）', 'Latest · Eco-Environment Code (in force 15 Aug 2026)', '最新・生態環境法典（2026年8月15日施行）')],
+          ['carbon', pickLang('最新 · 碳排放权交易管理暂行条例（2026 年修订）', 'Latest · Carbon Emissions Trading Regulation (2026 revision)', '最新・炭素排出権取引管理条例（2026年改正）')],
+        ], default: ['code', 'carbon'],
+        hint: pickLang('默认选中两部现行有效的环境法律法规（均为最新版本）。只保留一部时，法规检索仅在该法范围内进行。', 'Both currently effective laws are selected by default (latest versions). Keep only one to narrow the search to that law.', '現行の2法令（いずれも最新版）を既定で選択しています。1つだけにすると、その法令内のみを検索します。'),
+      })
+      : '<div class="law-foreign-note" data-law-pack-note>' + esc(lawPackNote(jur)) + '</div>';
+    const queryField = fieldHtml({
+      label: pickLang('法规检索关键词（可多选）', 'Legal search topics (multi-select)', '法令検索キーワード（複数選択可）'),
+      attrValue: 'p.law.queries', type: 'checks', options: lawQueryOptions(jur),
+      hint: isCN
+        ? pickLang('每个关键词调用一次要点检索；仅作线索，须核对官方原文。', 'Each topic runs one key-point search; verify against official texts.', 'キーワードごとに要点検索を1回実行します。必ず公式原文で確認してください。')
+        : pickLang('英文主题对应本机内置的当地法规要点库；每个主题调用一次检索，仅作线索。', 'English topics map to the built-in local law pack; each topic runs one search and is a starting point only.', '英語のキーワードは内蔵の現地法令パックに対応します。各キーワードで1回検索し、手がかりとしてご利用ください。'),
+    });
+    const customField = fieldHtml({
+      label: pickLang('自定义检索词（可选）', 'Custom search term (optional)', 'カスタム検索語（任意）'),
+      attrValue: 'p.law.customQuery', type: 'text',
+      placeholder: isCN ? pickLang('如 未批先建 罚款', 'e.g. permit penalty', '例：無許可着工 罰則') : pickLang('输入英文检索词，如 eia penalty', 'e.g. eia penalty', '英語で入力（例：eia penalty）'),
+      hint: pickLang('会与上方选中的关键词/主题一并检索；无需重复填写。', 'Searched together with the topics above; no need to duplicate.', '上で選択したテーマと合わせて検索します。重複入力は不要です。'),
+    });
+    return sourceField + queryField + customField + (isCN ? '' : lawOfficialLinks(jur));
+  }
+
+  function projectLawSection(jur) {
+    const meta = lawSectionMeta(jur);
+    return detailsSection('07', '', meta.title, meta.subtitle, lawProjectFieldsHtml(jur), false, 'project-law-section');
+  }
+
   const AVERAGING_BY_POLLUTANT = {
     SO2: ['年均', '24小时', '1小时'], NO2: ['年均', '24小时', '1小时'], CO: ['24小时', '1小时'],
     O3: ['1小时', '8小时'], PM10: ['年均', '24小时'], 'PM2.5': ['年均', '24小时'],
@@ -195,7 +377,7 @@
   /* ------------------------------ recent runs ------------------------------ */
 
   const RECENT_KEY = 'lvjian_recent_v1';
-  const state = { view: 'overview', tool: null, runs: { project: 0, monitoring: 0, tool: 0 }, recent: [] };
+  const state = { view: 'overview', tool: null, runs: { project: 0, monitoring: 0, tool: 0 }, recent: [], last: { project: null, monitoring: null, tool: null } };
 
   function loadRecent() {
     try {
@@ -260,8 +442,8 @@
     return '<div class="field' + (def.wide ? ' wide' : '') + (def.extraClass ? ' ' + def.extraClass : '') + '"><label for="' + id + '">' + esc(def.label) + requiredMark + '</label>' + control + hint + '</div>';
   }
 
-  function detailsSection(no, tone, title, subtitle, body, open) {
-    return '<details class="form-section"' + (open === false ? '' : ' open') + '><summary><span class="sec-ico ' + (tone || '') + '">' + esc(no) + '</span><span class="sec-copy"><b>' + esc(title) + '</b><small>' + esc(subtitle) + '</small></span><span class="sec-count" data-sec-count></span><span class="sec-chev">⌄</span></summary><div class="sec-body">' + body + '</div></details>';
+  function detailsSection(no, tone, title, subtitle, body, open, id) {
+    return '<details class="form-section"' + (id ? ' id="' + esc(id) + '"' : '') + (open === false ? '' : ' open') + '><summary><span class="sec-ico ' + (tone || '') + '">' + esc(no) + '</span><span class="sec-copy"><b>' + esc(title) + '</b><small>' + esc(subtitle) + '</small></span><span class="sec-count" data-sec-count></span><span class="sec-chev">⌄</span></summary><div class="sec-body">' + body + '</div></details>';
   }
 
   function enableBar(prefix, title, hint) {
@@ -494,15 +676,16 @@
       '</div>' +
       '<div class="inline-note">核查排放量与免费配额需同时填写；市场价留空则仅评估缺口，不测算罚款区间。</div>' +
       '</div>';
-    const s7 = fieldHtml({ label: '适用法律（默认最新环境法规）', attrValue: 'p.law.sources', type: 'checks', options: LAW_SOURCE_OPTIONS, default: ['code', 'carbon'], hint: '默认选中两部现行有效的环境法律法规（均为最新版本）。只保留一部时，法规检索仅在该法范围内进行。' }) +
-      fieldHtml({ label: '法规检索关键词（可多选）', attrValue: 'p.law.queries', type: 'checks', options: LAW_OPTIONS, hint: '每个关键词调用一次要点检索；仅作线索，须核对官方原文。' });
+    const lawJur = currentJurisdiction();
+    const s7 = lawProjectFieldsHtml(lawJur);
+    const meta7 = lawSectionMeta(lawJur);
     return detailsSection('01', '', '项目画像', '决定环评分类与办理路径', s1) +
       detailsSection('02', '', '排污许可', '重点管理 · 简化管理 · 排污登记', s2) +
       detailsSection('03', 'amber', '固废与危废', '查询条目并生成固废/危废清单', s3) +
       detailsSection('04', '', '环境应急', '按风险等级生成应急管理清单', s4) +
       detailsSection('05', 'blue', '碳排放核算（可选）', '外购电力与自定义活动数据', s5, false) +
       detailsSection('06', 'amber', '碳市场履约（可选）', '配额缺口与逾期罚款区间', s6, false) +
-      detailsSection('07', '', '法规检索（可选）', '生态环境法典与碳市场条例要点', s7, false);
+      detailsSection('07', '', meta7.title, meta7.subtitle, s7, false, 'project-law-section');
   }
 
   function applyFormData(form, data) {
@@ -616,6 +799,7 @@
   function gatherProject(form) {
     const args = { project: {}, hazardousWaste: {}, lawQueries: [], wasteQueries: [], wasteCodes: [] };
     let lawSources = [];
+    let lawCustomQuery = '';
     for (const el of $$('[data-field]', form)) {
       if (el.closest('.is-disabled')) continue;
       const path = el.dataset.field;
@@ -635,6 +819,8 @@
         if (Array.isArray(v) && v.length) args.lawQueries = v;
       } else if (path === 'p.law.sources') {
         lawSources = Array.isArray(v) ? v : [];
+      } else if (path === 'p.law.customQuery') {
+        lawCustomQuery = typeof v === 'string' ? v.trim() : '';
       } else if (path === 'p.permit.level') {
         if (v !== undefined) args.permitLevel = v;
       } else if (path === 'p.risk.level') {
@@ -642,9 +828,15 @@
       }
     }
 
+    if (lawCustomQuery) args.lawQueries.push(lawCustomQuery);
+    args.lawJurisdiction = currentJurisdiction();
     if (args.lawQueries.length) {
-      if (!lawSources.length) throw new Error('已选择法规检索关键词，请至少选择一部适用法律。');
-      args.lawSource = lawSources.length >= 2 ? 'all' : lawSources[0];
+      if (args.lawJurisdiction === 'CN') {
+        if (!lawSources.length) throw new Error(pickLang('已选择法规检索关键词，请至少选择一部适用法律。', 'Please select at least one applicable law for the legal search topics.', '法令検索キーワードを選択した場合は、適用法令を1つ以上選択してください。'));
+        args.lawSource = lawSources.length >= 2 ? 'all' : lawSources[0];
+      } else {
+        args.lawSource = 'all';
+      }
     }
 
     if (form.querySelector('[data-enable="p.hazardousWaste"]').checked) {
@@ -956,6 +1148,13 @@
     const placeholder = (TOOL_PLACEHOLDERS[tool.name] && TOOL_PLACEHOLDERS[tool.name][key]) || '';
     const ignore = (tool.name === 'air_quality_check' && key === 'averagingPeriod') || false;
     const def = { label, attr: 'data-tool-field', attrValue: key, required, hint: prop.description || '', placeholder, failLabel: label };
+    if (tool.name === 'env_law_search' && key === 'jurisdiction') {
+      def.hint = pickLang('默认选中当前法域，只检索当地最新法规；可在此临时切换到其他法域对比。', 'Defaults to the current jurisdiction and searches only its latest local laws; switch here temporarily to compare another jurisdiction.', '既定では現在の法域のみ、最新の現地法令を検索します。ここで一時的に別の法域へ切替できます。');
+      def.default = currentJurisdiction();
+    }
+    if (tool.name === 'env_law_search' && key === 'source') {
+      def.hint = pickLang('默认“全部”即最新环境法规；可只查《生态环境法典》或《碳排放权交易管理暂行条例（2026 年修订）》。', 'Default "all" covers the latest environmental laws; narrow it to the Eco-Environment Code or the 2026 Carbon Regulation.', '既定の「すべて」は最新環境法令全体です。生態環境法典または2026年改正炭素条例に絞り込めます。');
+    }
 
     if (prop.type === 'boolean') {
       return Object.assign(def, { type: 'bool3', allowEmpty: true, emptyLabel: '未指定（使用默认）' });
@@ -973,6 +1172,9 @@
     if (tool.name === 'env_law_search' && key === 'source') {
       return Object.assign(def, { type: 'select', options: LAW_SOURCE_FOR_TOOL_OPTIONS, default: 'all', required, ignore: false });
     }
+    if (tool.name === 'env_law_search' && key === 'jurisdiction') {
+      return Object.assign(def, { type: 'select', options, default: currentJurisdiction(), required: false });
+    }
     if (tool.name === 'air_quality_check' && key === 'pollutant') options = AIR_POLLUTANT_OPTIONS;
     if (tool.name === 'air_quality_check' && key === 'averagingPeriod') options = ['年均', '24小时', '1小时', '8小时'].map((v) => [v, v]);
     if (options) {
@@ -988,9 +1190,11 @@
   function labelForEnum(toolName, key, v) {
     if (toolName === 'noise_emission_check' && key === 'period') return v === 'day' ? '昼间' : '夜间';
     if (toolName === 'noise_emission_check' && key === 'areaClass') return v + ' 类';
+    if (toolName === 'env_law_search' && key === 'jurisdiction') {
+      return I18N ? I18N.jurisdictionName(v) : v;
+    }
     if (toolName === 'env_law_search' && key === 'source') {
-      const map = { all: '最新环境法规（默认，全部）', code: '生态环境法典（2026-08-15 施行）', carbon: '碳排放权交易管理暂行条例（2026 年修订）' };
-      return map[v] || v;
+      return lawSourceLabel(v, currentJurisdiction());
     }
     if (toolName === 'groundwater_quality_check' && key === 'targetClass') return v + ' 类';
     if (toolName === 'surface_water_quality_check' && key === 'standardClass') return v + ' 类';
@@ -1039,6 +1243,61 @@
       const a = form.querySelector('[data-tool-field="averagingPeriod"]');
       if (p && a) refreshAveraging(p, a);
     }
+    syncLawToolForm(form);
+  }
+
+  /* 法域联动：env_law_search 的 source 仅在 CN 可选；其他法域固定为 all（当地最新法规）。 */
+  function syncLawToolForm(form) {
+    if (!form) return;
+    const jSel = form.querySelector('[data-tool-field="jurisdiction"]');
+    if (!jSel) return;
+    const j = jSel.value || currentJurisdiction();
+    const sSel = form.querySelector('[data-tool-field="source"]');
+    if (!sSel) return;
+    const prev = sSel.value || 'all';
+    const opts = j === 'CN'
+      ? [['all', lawSourceLabel('all', 'CN')], ['code', lawSourceLabel('code', 'CN')], ['carbon', lawSourceLabel('carbon', 'CN')]]
+      : [['all', lawSourceLabel('all', j)]];
+    sSel.innerHTML = '';
+    for (const [val, label] of opts) {
+      const o = document.createElement('option');
+      o.value = val;
+      o.textContent = label;
+      sSel.appendChild(o);
+    }
+    if (j === 'CN') {
+      sSel.disabled = false;
+      sSel.value = ['all', 'code', 'carbon'].includes(prev) ? prev : 'all';
+    } else {
+      sSel.disabled = true;
+      sSel.value = 'all';
+    }
+    const field = sSel.closest('.field');
+    if (field) {
+      let note = field.querySelector('[data-law-source-note]');
+      if (!note) {
+        note = document.createElement('div');
+        note.className = 'inline-note';
+        note.dataset.lawSourceNote = '1';
+        field.appendChild(note);
+      }
+      note.hidden = j === 'CN';
+      note.textContent = j === 'CN' ? '' : pickLang('非中国大陆法域仅检索本机内置的当地最新法规要点库（source 固定为 all）。', 'For non-CN jurisdictions only the built-in latest local law pack is searched (source is fixed to all).', '中国大陸以外の法域では、内蔵の現地最新法令パックのみを検索します（source は all 固定）。');
+    }
+  }
+
+  function toolExample(toolName) {
+    const tool = TOOL_BY_NAME.get(toolName);
+    if (!tool) return null;
+    if (toolName === 'env_law_search') {
+      const j = currentJurisdiction();
+      const props = (tool.parameters && tool.parameters.properties) || {};
+      const example = { query: j === 'CN' ? '未批先建 罚款' : (lawQueryOptions(j)[0] || ['environment'])[0], source: 'all' };
+      const limit = props.limit || {};
+      example.limit = limit.default !== undefined ? limit.default : 6;
+      return example;
+    }
+    return TOOL_EXAMPLES[toolName] || null;
   }
 
   function gatherToolForm(form) {
@@ -1089,6 +1348,7 @@
       const p = form.querySelector('[data-tool-field="pollutant"]');
       if (p && a) { refreshAveraging(p, a); a.value = String(prefill.averagingPeriod); }
     }
+    syncLawToolForm(form);
   }
 
   function renderToolNav() {
@@ -1122,6 +1382,7 @@
       '<div class="tool-result-area"><div id="tool-result" class="result-panel tool-result-panel" data-result-host aria-live="polite">' +
       '<div class="result-empty" style="min-height:260px"><div class="empty-art">' + EMPTY_ICON + '</div><h3>填写参数后运行，结果将在这里展开</h3><p>所有计算都在本地浏览器内完成；不会上传任何数据。</p></div></div></div>';
     syncRows($('#tool-form'));
+    syncLawToolForm($('#tool-form'));
     if (prefill) fillToolForm(tool, prefill);
     renderToolNav();
   }
@@ -1129,6 +1390,20 @@
   /* ------------------------------ result rendering ------------------------------ */
 
   const EMPTY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>';
+
+  function uiT(text) {
+    return I18N ? I18N.t(String(text == null ? '' : text)) : String(text == null ? '' : text);
+  }
+
+  function statusLabel(status) {
+    const map = {
+      ok: pickLang('成功', 'Success', '成功'),
+      failed: pickLang('失败', 'Failed', '失敗'),
+      skipped: pickLang('跳过', 'Skipped', 'スキップ'),
+      unavailable: pickLang('工具缺失', 'Tool missing', 'ツール未登録'),
+    };
+    return map[status] || status || pickLang('未知', 'Unknown', '不明');
+  }
 
   function formatText(text) {
     const src = String(text == null ? '' : text).replace(/\r\n/g, '\n');
@@ -1139,16 +1414,33 @@
       if (/^【.*】$/.test(t)) return '<div class="txt-heading">' + esc(t) + '</div>';
       let cls = 'txt-line';
       if (/^(\d+[.、)]|[-•·]|[（(]\d+[)）]|\[[A-Z]+\])/.test(t)) cls += ' is-list';
-      const bad = /不达标|不合格|超标|未通过|超过标准|拒绝|失败|违法|罚款/.test(t);
-      const good = /未超标|达标|合格|未检出|符合|通过|无风险|无缺口/.test(t);
+      const bad = /不达标|不合格|超标|未通过|超过标准|拒绝|失败|违法|罚款|超出限值|未达标|不適合|超過|違反|失敗|\b(non-?compliant|not compliant|exceed(?:s|ed)?|fail(?:ed|ure)?|violation|penalt(?:y|ies)|over limit|unqualified|rejected)\b/i.test(t);
+      const good = /未超标|达标|合格|未检出|符合|通过|无风险|无缺口|未超过|适合|適合|適合|\b(compliant|pass(?:ed|es)?|qualified|within limit|no risk|no shortfall|meets?)\b/i.test(t);
       if (bad) cls += ' is-bad';
       else if (good) cls += ' is-good';
-      else if (/提示|注意|建议|风险|预警|须|需|应当|不得/.test(t)) cls += ' is-warn';
+      else if (/提示|注意|建议|风险|预警|须|需|应当|不得|推奨|注意|リスク|要確認|\b(note|caution|advice|recommend(?:ed|ation)?|risk|warning|should|must|require(?:d|s)?)\b/i.test(t)) cls += ' is-warn';
       return '<div class="' + cls + '">' + esc(t) + '</div>';
     }).join('');
   }
 
-  const STATUS_LABEL = { ok: '成功', failed: '失败', skipped: '跳过', unavailable: '工具缺失' };
+  function pipelineOpts(kind, args, result) {
+    const tv = (v) => (v === undefined || v === null || v === '' ? '' : uiT(String(v)));
+    if (kind === 'project') {
+      const p = (args && args.project) || {};
+      const sub = [tv(p.category), tv(p.constructionNature || '新建'), args && args.permitLevel ? tv(args.permitLevel) : ''].filter(Boolean).join(' · ');
+      return {
+        kicker: 'PROJECT WORKFLOW',
+        title: pickLang('项目环境合规梳理', 'Project environmental compliance review', 'プロジェクト環境コンプライアンス整理'),
+        subtitle: sub,
+      };
+    }
+    const n = (result && result.counts && result.counts.total) || 0;
+    return {
+      kicker: 'MONITORING WORKFLOW',
+      title: pickLang('环境监测与碳核算评价', 'Environmental monitoring & carbon accounting assessment', '環境モニタリング・炭素会計評価'),
+      subtitle: pickLang('多介质监测与碳核算 · ' + n + ' 步', 'Multi-media monitoring & carbon accounting · ' + n + ' steps', '多媒体モニタリング・炭素会計 · ' + n + ' ステップ'),
+    };
+  }
 
   function showEmptyResult(panel, kind) {
     if (!panel) return;
@@ -1173,27 +1465,29 @@
   }
 
   function stepCardHtml(s) {
-    const status = STATUS_LABEL[s.status] || s.status || '未知';
+    const status = statusLabel(s.status);
+    const label = uiT(s.label || '');
+    const group = s.group ? uiT(s.group) : '';
     let body;
     if (s.status === 'ok') {
-      body = '<div class="step-text">' + formatText(s.text) + '</div>' + (s.args ? '<details class="step-args"><summary>查看调用参数</summary><pre>' + esc(JSON.stringify(s.args, null, 2)) + '</pre></details>' : '');
+      body = '<div class="step-text">' + formatText(localizeReportText(s.text)) + '</div>' + (s.args ? '<details class="step-args"><summary>' + esc(pickLang('查看调用参数', 'View call arguments', '呼び出し引数を表示')) + '</summary><pre>' + esc(JSON.stringify(s.args, null, 2)) + '</pre></details>' : '');
     } else if (s.status === 'failed') {
-      body = '<div class="step-error">' + esc(s.error || '未知错误') + '</div>' + (s.args ? '<details class="step-args"><summary>查看调用参数</summary><pre>' + esc(JSON.stringify(s.args, null, 2)) + '</pre></details>' : '');
+      body = '<div class="step-error">' + esc(localizeReportText(uiT(s.error || '未知错误'))) + '</div>' + (s.args ? '<details class="step-args"><summary>' + esc(pickLang('查看调用参数', 'View call arguments', '呼び出し引数を表示')) + '</summary><pre>' + esc(JSON.stringify(s.args, null, 2)) + '</pre></details>' : '');
     } else {
-      body = '<div class="step-text">' + esc(s.reason || s.error || '此步骤未执行。') + '</div>';
+      body = '<div class="step-text">' + esc(localizeReportText(uiT(s.reason || s.error || '此步骤未执行。'))) + '</div>';
     }
     return '<article class="step-card status-' + esc(s.status) + '">' +
       '<div class="step-head"><span class="step-index">' + pad2(s.index) + '</span>' +
-      '<div class="step-title"><h4>' + esc(s.label) + '</h4><div class="step-meta">' + (s.tool ? '<span>' + esc(s.tool) + '</span>' : '') + (s.group ? '<span class="group">' + esc(s.group) + '</span>' : '') + '</div></div>' +
+      '<div class="step-title"><h4>' + esc(label) + '</h4><div class="step-meta">' + (s.tool ? '<span>' + esc(s.tool) + '</span>' : '') + (group ? '<span class="group">' + esc(group) + '</span>' : '') + '</div></div>' +
       '<span class="step-chip ' + esc(s.status) + '">' + esc(status) + '</span></div>' +
       '<div class="step-content">' + body + '</div></article>';
   }
 
   function formatClock() {
-    return new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    return new Date().toLocaleTimeString(currentLang() === 'zh' ? 'zh-CN' : currentLang() === 'ja' ? 'ja-JP' : 'en-US', { hour12: false });
   }
   function formatDateTime() {
-    return new Date().toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+    return new Date().toLocaleString(currentLang() === 'zh' ? 'zh-CN' : currentLang() === 'ja' ? 'ja-JP' : 'en-US', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
   }
   function dateStamp() {
     const d = new Date();
@@ -1205,40 +1499,42 @@
 
   function buildPipelineText(result, opts) {
     const c = result.counts || {};
-    const lines = ['【' + opts.title + '】', '状态：' + (result.ok ? '流程完成' : '部分完成'), '成功 ' + (c.ok || 0) + ' / ' + (c.total || 0) + ' 步｜失败 ' + (c.failed || 0) + '｜跳过 ' + (c.skipped || 0) + '｜缺失 ' + (c.unavailable || 0), '生成时间：' + formatDateTime(), ''];
+    const lines = ['【' + opts.title + '】', pickLang('状态：', 'Status: ', 'ステータス：') + (result.ok ? pickLang('流程完成', 'Complete', '完了') : pickLang('部分完成', 'Partially completed', '一部完了')), pickLang('成功 ', 'Success ', '成功 ') + (c.ok || 0) + ' / ' + (c.total || 0) + pickLang(' 步｜失败 ', ' steps | Failed ', ' ステップ｜失敗 ') + (c.failed || 0) + pickLang('｜跳过 ', ' | Skipped ', '｜スキップ ') + (c.skipped || 0) + pickLang('｜缺失 ', ' | Missing ', '｜未登録 ') + (c.unavailable || 0), pickLang('生成时间：', 'Generated: ', '生成日時：') + formatDateTime(), ''];
     for (const s of result.steps || []) {
-      lines.push('── ' + pad2(s.index) + '. ' + s.label + '［' + (STATUS_LABEL[s.status] || s.status) + '］' + (s.tool ? ' · ' + s.tool : '') + ' ──');
-      if (s.status === 'ok') lines.push(s.text || '');
-      else if (s.status === 'failed') lines.push('错误：' + (s.error || '未知错误'));
-      else lines.push(s.reason || '此步骤未执行。');
-      if (s.args) lines.push('参数：' + JSON.stringify(s.args));
+      lines.push('── ' + pad2(s.index) + '. ' + uiT(s.label || '') + '［' + statusLabel(s.status) + '］' + (s.tool ? ' · ' + s.tool : '') + ' ──');
+      if (s.status === 'ok') lines.push(localizeReportText(s.text) || '');
+      else if (s.status === 'failed') lines.push(pickLang('错误：', 'Error: ', 'エラー：') + localizeReportText(uiT(s.error || '未知错误')));
+      else lines.push(localizeReportText(uiT(s.reason || '此步骤未执行。')));
+      if (s.args) lines.push(pickLang('参数：', 'Arguments: ', '引数：') + JSON.stringify(s.args));
       lines.push('');
     }
     if (result.notes && result.notes.length) {
-      lines.push('编排说明：');
-      result.notes.forEach((n) => lines.push('· ' + n));
+      lines.push(pickLang('编排说明：', 'Orchestration notes:', 'オーケストレーション説明：'));
+      result.notes.forEach((n) => lines.push('· ' + localizeReportText(uiT(n))));
       lines.push('');
     }
-    lines.push(result.disclaimer || DISCLAIMER);
+    lines.push(localizeReportText(result.disclaimer || DISCLAIMER));
     return lines.join('\n');
   }
 
   function renderPipelineResult(panel, result, opts) {
     const c = result.counts || { total: 0, ok: 0, failed: 0, skipped: 0, unavailable: 0 };
     const missing = result.missingTools && result.missingTools.length
-      ? '<div class="inline-note"><span>缺失工具</span><span>' + esc(result.missingTools.join('、')) + '；对应步骤已标记为缺失，不影响其他步骤。</span></div>' : '';
+      ? '<div class="inline-note"><span>' + esc(pickLang('缺失工具', 'Missing tools', '未登録ツール')) + '</span><span>' + esc(result.missingTools.join('、')) + pickLang('；对应步骤已标记为缺失，不影响其他步骤。', '; those steps are marked missing and do not affect the remaining steps.', '。該当ステップは未登録として扱われ、他のステップには影響しません。') + '</span></div>' : '';
     const cards = (result.steps || []).map(stepCardHtml).join('');
     const notes = result.notes && result.notes.length
-      ? '<div class="result-notes"><b>编排说明</b><ul>' + result.notes.map((n) => '<li>' + esc(n) + '</li>').join('') + '</ul></div>' : '';
+      ? '<div class="result-notes"><b>' + esc(pickLang('编排说明', 'Orchestration notes', 'オーケストレーション説明')) + '</b><ul>' + result.notes.map((n) => '<li>' + esc(localizeReportText(uiT(n))) + '</li>').join('') + '</ul></div>' : '';
+    const okLabel = result.ok ? pickLang('流程完成', 'Complete', '完了') : pickLang('部分完成', 'Partially completed', '一部完了');
+    const localizedDisclaimer = localizeReportText(result.disclaimer || DISCLAIMER);
     panel._allOpen = false;
-    panel.innerHTML = '<div class="result-head"><div><div class="result-kicker"><span>' + esc(opts.kicker || 'WORKFLOW') + '</span><span class="status-pill ' + (result.ok ? 'ok' : 'warn') + '">' + (result.ok ? '流程完成' : '部分完成') + '</span></div>' +
+    panel.innerHTML = '<div class="result-head"><div><div class="result-kicker"><span>' + esc(opts.kicker || 'WORKFLOW') + '</span><span class="status-pill ' + (result.ok ? 'ok' : 'warn') + '">' + esc(okLabel) + '</span></div>' +
       '<h3>' + esc(opts.title) + '</h3><p>' + esc(opts.subtitle || '') + ' · ' + esc(formatClock()) + '</p></div>' +
-      '<div class="result-seal' + (result.ok ? '' : ' warn') + '"><b>' + pad2(c.ok || 0) + '</b><small>步成功</small></div></div>' +
-      '<div class="result-stats"><div class="rstat"><b>' + (c.total || 0) + '</b><span>步骤总数</span></div><div class="rstat ok"><b>' + (c.ok || 0) + '</b><span>成功</span></div><div class="rstat bad"><b>' + (c.failed || 0) + '</b><span>失败</span></div><div class="rstat skip"><b>' + ((c.skipped || 0) + (c.unavailable || 0)) + '</b><span>跳过 / 缺失</span></div></div>' +
+      '<div class="result-seal' + (result.ok ? '' : ' warn') + '"><b>' + pad2(c.ok || 0) + '</b><small>' + esc(pickLang('步成功', 'steps OK', 'ステップ成功')) + '</small></div></div>' +
+      '<div class="result-stats"><div class="rstat"><b>' + (c.total || 0) + '</b><span>' + esc(pickLang('步骤总数', 'Total steps', '総ステップ')) + '</span></div><div class="rstat ok"><b>' + (c.ok || 0) + '</b><span>' + esc(pickLang('成功', 'Success', '成功')) + '</span></div><div class="rstat bad"><b>' + (c.failed || 0) + '</b><span>' + esc(pickLang('失败', 'Failed', '失敗')) + '</span></div><div class="rstat skip"><b>' + ((c.skipped || 0) + (c.unavailable || 0)) + '</b><span>' + esc(pickLang('跳过 / 缺失', 'Skipped / Missing', 'スキップ / 未登録')) + '</span></div></div>' +
       missing +
-      '<div class="result-toolbar"><button type="button" class="chip-btn" data-action="copy-result">复制报告</button><button type="button" class="chip-btn" data-action="download-result">下载 TXT</button><button type="button" class="chip-btn" data-action="toggle-all">展开参数</button></div>' +
+      '<div class="result-toolbar"><button type="button" class="chip-btn" data-action="copy-result">' + esc(pickLang('复制报告', 'Copy report', 'レポートをコピー')) + '</button><button type="button" class="chip-btn" data-action="download-result">' + esc(pickLang('下载 TXT', 'Download TXT', 'TXTをダウンロード')) + '</button><button type="button" class="chip-btn" data-action="toggle-all">' + esc(pickLang('展开参数', 'Show arguments', '引数を表示')) + '</button></div>' +
       '<div class="steps-wrap">' + cards + '</div>' + notes +
-      '<div class="result-disclaimer">' + esc(result.disclaimer || DISCLAIMER) + '</div>';
+      '<div class="result-disclaimer">' + esc(localizedDisclaimer) + '</div>';
     panel._copyText = buildPipelineText(result, opts);
     panel._filename = safeFileName('绿鉴-' + opts.title + '-' + dateStamp() + '.txt');
   }
@@ -1247,15 +1543,20 @@
     const meta = TOOL_META[tool.name] || { label: tool.name, group: '工具' };
     const idx = pad2(core.tools.findIndex((t) => t.name === tool.name) + 1);
     const duration = ms < 10 ? '<10 ms' : Math.round(ms) + ' ms';
+    const displayLabel = uiT(meta.label);
+    const displayShort = uiT(meta.short || '');
+    const displayText = localizeReportText(text);
+    const localizedDisclaimer = localizeReportText(DISCLAIMER);
+    const copyLabel = pickLang('查看调用参数', 'View call arguments', '呼び出し引数を表示');
     panel._allOpen = false;
-    panel.innerHTML = '<div class="result-head"><div><div class="result-kicker"><span>TOOL ' + idx + '</span><span class="status-pill ok">计算完成</span></div><h3>' + esc(meta.label) + '</h3><p>' + esc(meta.short || '') + ' · 本地计算 ' + duration + '</p></div>' +
+    panel.innerHTML = '<div class="result-head"><div><div class="result-kicker"><span>TOOL ' + idx + '</span><span class="status-pill ok">' + esc(pickLang('计算完成', 'Calculation complete', '計算完了')) + '</span></div><h3>' + esc(displayLabel) + '</h3><p>' + esc(displayShort) + ' · ' + esc(pickLang('本地计算 ', 'Local calculation ', 'ローカル計算 ')) + duration + '</p></div>' +
       '<div class="result-seal"><b>' + idx + '</b><small>TOOL</small></div></div>' +
-      '<div class="result-toolbar"><button type="button" class="chip-btn" data-action="copy-result">复制结果</button><button type="button" class="chip-btn" data-action="download-result">下载 TXT</button><button type="button" class="chip-btn" data-action="toggle-all">展开参数</button></div>' +
-      '<div class="steps-wrap single-result"><article class="step-card status-ok"><div class="step-content" style="padding-top:11px"><div class="step-text">' + formatText(text) + '</div>' +
-      '<details class="step-args"><summary>查看调用参数</summary><pre>' + esc(JSON.stringify(args, null, 2)) + '</pre></details></div></article></div>' +
-      '<div class="result-disclaimer">' + esc(DISCLAIMER) + '</div>';
-    panel._copyText = text + '\n\n—— ' + meta.label + ' · ' + formatDateTime() + '\n' + DISCLAIMER;
-    panel._filename = safeFileName('绿鉴-' + meta.label + '-' + dateStamp() + '.txt');
+      '<div class="result-toolbar"><button type="button" class="chip-btn" data-action="copy-result">' + esc(pickLang('复制结果', 'Copy result', '結果をコピー')) + '</button><button type="button" class="chip-btn" data-action="download-result">' + esc(pickLang('下载 TXT', 'Download TXT', 'TXTをダウンロード')) + '</button><button type="button" class="chip-btn" data-action="toggle-all">' + esc(pickLang('展开参数', 'Show arguments', '引数を表示')) + '</button></div>' +
+      '<div class="steps-wrap single-result"><article class="step-card status-ok"><div class="step-content" style="padding-top:11px"><div class="step-text">' + formatText(displayText) + '</div>' +
+      '<details class="step-args"><summary>' + esc(copyLabel) + '</summary><pre>' + esc(JSON.stringify(args, null, 2)) + '</pre></details></div></article></div>' +
+      '<div class="result-disclaimer">' + esc(localizedDisclaimer) + '</div>';
+    panel._copyText = displayText + '\n\n—— ' + displayLabel + ' · ' + formatDateTime() + '\n' + localizedDisclaimer;
+    panel._filename = safeFileName('GreenLens-' + displayLabel + '-' + dateStamp() + '.txt');
   }
 
   /* ------------------------------ run actions ------------------------------ */
@@ -1265,7 +1566,7 @@
     if (!btn) return;
     const label = btn.querySelector('.run-label, .btn-label');
     if (busy) {
-      if (label) { btn.dataset.originalLabel = label.textContent; label.textContent = '正在运行…'; }
+      if (label) { btn.dataset.originalLabel = label.textContent; label.textContent = pickLang('正在运行…', 'Running…', '実行中…'); }
       btn.classList.add('is-loading');
       btn.disabled = true;
     } else {
@@ -1291,19 +1592,21 @@
     }
     const token = ++state.runs.project;
     setBusy('#project-run', true);
-    showLoading(panel, '正在运行项目合规流水线', '依次调用环评、排污许可、固废危废、环境应急、碳核算与法规检索工具…');
+    showLoading(panel, pickLang('正在运行项目合规流水线', 'Running the project compliance workflow', 'プロジェクト環境コンプライアンスを実行中'), pickLang('依次调用环评、排污许可、固废危废、环境应急、碳核算与法规检索工具…', 'Calling the EIA, permit, waste, emergency, carbon and legal research tools in sequence…', '環境アセスメント、排出許可、廃棄物、環境緊急対応、炭素会計、法令検索ツールを順に呼び出します…'));
     await nextFrame();
     const start = performance.now();
     try {
       const result = await PIPELINE_BY_NAME.get('env_project_pipeline').execute(args, { signal: new AbortController().signal });
       if (token !== state.runs.project) return;
-      renderPipelineResult(panel, result, { kicker: 'PROJECT WORKFLOW', title: '项目环境合规梳理', subtitle: args.project.category + ' · ' + (args.project.constructionNature || '新建') + (args.permitLevel ? ' · ' + args.permitLevel : '') });
-      addRecent({ type: 'project', title: '项目环境合规梳理', subtitle: args.project.category + (args.permitLevel ? ' · ' + args.permitLevel : ''), steps: result.counts.ok + '/' + result.counts.total + ' 步', warn: !result.ok, time: Date.now(), args });
-      toast(result.ok ? '项目合规流水线已运行完成' : '流水线已运行完成，但有步骤未成功，请查看结果', !result.ok);
+      const opts = pipelineOpts('project', args, result);
+      state.last.project = { kind: 'project', args, result };
+      renderPipelineResult(panel, result, opts);
+      addRecent({ type: 'project', title: opts.title, subtitle: opts.subtitle, steps: result.counts.ok + '/' + result.counts.total + ' ' + pickLang('步', 'steps', 'ステップ'), warn: !result.ok, time: Date.now(), args });
+      toast(result.ok ? pickLang('项目合规流水线已运行完成', 'The project compliance workflow has completed', 'プロジェクト環境コンプライアンスの実行が完了しました') : pickLang('流水线已运行完成，但有步骤未成功，请查看结果', 'The workflow completed, but some steps were not successful. Please review the results.', 'ワークフローは完了しましたが、一部のステップが成功しませんでした。結果をご確認ください。'), !result.ok);
     } catch (error) {
       if (token !== state.runs.project) return;
       showError(panel, error && error.message ? error.message : String(error));
-      toast('运行失败，请查看结果', true);
+      toast(pickLang('运行失败，请查看结果', 'Run failed. Please review the results.', '実行に失敗しました。結果をご確認ください。'), true);
     } finally {
       if (token === state.runs.project) setBusy('#project-run', false);
     }
@@ -1325,20 +1628,22 @@
     }
     const token = ++state.runs.monitoring;
     setBusy('#monitoring-run', true);
-    showLoading(panel, '正在运行监测与碳核算流水线', '依次调用碳核算、碳市场、污水、噪声、空气、水环境、室内空气与危废工具…');
+    showLoading(panel, pickLang('正在运行监测与碳核算流水线', 'Running the monitoring and carbon accounting workflow', 'モニタリング・炭素会計ワークフローを実行中'), pickLang('依次调用碳核算、碳市场、污水、噪声、空气、水环境、室内空气与危废工具…', 'Calling the carbon, carbon market, wastewater, noise, air, water, indoor air and hazardous waste tools in sequence…', '炭素会計、炭素市場、排水、騒音、大気、水環境、室内空気、有害廃棄物ツールを順に呼び出します…'));
     await nextFrame();
     try {
       const result = await PIPELINE_BY_NAME.get('env_monitoring_pipeline').execute(args, { signal: new AbortController().signal });
       if (token !== state.runs.monitoring) return;
-      renderPipelineResult(panel, result, { kicker: 'MONITORING WORKFLOW', title: '环境监测与碳核算评价', subtitle: '多介质监测与碳核算 · ' + result.counts.total + ' 步' });
+      const opts = pipelineOpts('monitoring', args, result);
+      state.last.monitoring = { kind: 'monitoring', args, result };
+      renderPipelineResult(panel, result, opts);
       const active = [];
-      if (args.carbon) active.push('碳核算'); if (args.wastewater) active.push('污水'); if (args.noise) active.push('噪声'); if (args.aqi) active.push('AQI'); if (args.surfaceWater) active.push('地表水'); if (args.groundwater) active.push('地下水'); if (args.indoor) active.push('室内空气');
-      addRecent({ type: 'monitoring', title: '环境监测与碳核算评价', subtitle: active.slice(0, 3).join(' / ') + (active.length > 3 ? ' 等' : ''), steps: result.counts.ok + '/' + result.counts.total + ' 步', warn: !result.ok, time: Date.now(), args });
-      toast(result.ok ? '监测与碳核算流水线已运行完成' : '流水线已运行完成，但有步骤未成功，请查看结果', !result.ok);
+      if (args.carbon) active.push(pickLang('碳核算', 'Carbon accounting', '炭素会計')); if (args.wastewater) active.push(pickLang('污水', 'Wastewater', '排水')); if (args.noise) active.push(pickLang('噪声', 'Noise', '騒音')); if (args.aqi) active.push('AQI'); if (args.surfaceWater) active.push(pickLang('地表水', 'Surface water', '地表水')); if (args.groundwater) active.push(pickLang('地下水', 'Groundwater', '地下水')); if (args.indoor) active.push(pickLang('室内空气', 'Indoor air', '室内空気'));
+      addRecent({ type: 'monitoring', title: opts.title, subtitle: active.slice(0, 3).join(' / ') + (active.length > 3 ? pickLang(' 等', ' etc.', ' など') : ''), steps: result.counts.ok + '/' + result.counts.total + ' ' + pickLang('步', 'steps', 'ステップ'), warn: !result.ok, time: Date.now(), args });
+      toast(result.ok ? pickLang('监测与碳核算流水线已运行完成', 'The monitoring and carbon accounting workflow has completed', 'モニタリング・炭素会計ワークフローの実行が完了しました') : pickLang('流水线已运行完成，但有步骤未成功，请查看结果', 'The workflow completed, but some steps were not successful. Please review the results.', 'ワークフローは完了しましたが、一部のステップが成功しませんでした。結果をご確認ください。'), !result.ok);
     } catch (error) {
       if (token !== state.runs.monitoring) return;
       showError(panel, error && error.message ? error.message : String(error));
-      toast('运行失败，请查看结果', true);
+      toast(pickLang('运行失败，请查看结果', 'Run failed. Please review the results.', '実行に失敗しました。結果をご確認ください。'), true);
     } finally {
       if (token === state.runs.monitoring) setBusy('#monitoring-run', false);
     }
@@ -1352,7 +1657,7 @@
     try { args = gatherToolForm(form); } catch (error) { showError(panel, error && error.message ? error.message : String(error)); toast(error && error.message ? error.message : '参数有误', true); return; }
     const token = ++state.runs.tool;
     setBusy('#tool-run', true);
-    showLoading(panel, '正在本地计算', '调用 ' + tool.name + ' …');
+    showLoading(panel, pickLang('正在本地计算', 'Calculating locally', 'ローカルで計算中'), pickLang('调用 ', 'Calling ', '呼び出し中: ') + tool.name + ' …');
     await nextFrame();
     const start = performance.now();
     try {
@@ -1360,14 +1665,16 @@
       if (token !== state.runs.tool) return;
       const rendered = tool.output && typeof tool.output.render === 'function' ? tool.output.render(args, value) : [{ type: 'text', text: JSON.stringify(value, null, 2) }];
       const text = (Array.isArray(rendered) ? rendered : [{ type: 'text', text: String(rendered) }]).filter((b) => b && b.type === 'text').map((b) => b.text).join('\n');
-      renderSingleToolResult(panel, tool, args, value, text, performance.now() - start);
+      const elapsed = performance.now() - start;
+      renderSingleToolResult(panel, tool, args, value, text, elapsed);
+      state.last.tool = { tool, args, value, text, ms: elapsed };
       const meta = TOOL_META[tool.name] || { label: tool.name };
-      addRecent({ type: 'tool', tool: tool.name, title: meta.label, subtitle: previewArgs(tool, args), steps: '单工具', warn: false, time: Date.now(), args });
-      toast('计算完成');
+      addRecent({ type: 'tool', tool: tool.name, title: uiT(meta.label), subtitle: previewArgs(tool, args), steps: pickLang('单工具', 'Single tool', '単一ツール'), warn: false, time: Date.now(), args });
+      toast(pickLang('计算完成', 'Calculation complete', '計算完了'));
     } catch (error) {
       if (token !== state.runs.tool) return;
       showError(panel, error && error.message ? error.message : String(error));
-      toast(error && error.message ? error.message : '计算失败', true);
+      toast(error && error.message ? error.message : pickLang('计算失败', 'Calculation failed', '計算に失敗しました'), true);
     } finally {
       if (token === state.runs.tool) setBusy('#tool-run', false);
     }
@@ -1385,9 +1692,28 @@
 
   /* ------------------------------ standards & recent ------------------------------ */
 
+  function lawPackCard(jur) {
+    const pack = lawPack(jur);
+    if (!pack) return '';
+    const name = I18N ? I18N.jurisdictionName(jur) : jur;
+    const sourceLinks = (pack.sources || []).slice(0, 4).map((s) => {
+      const label = lawSourceLabel(s);
+      return '<a class="standard-link" href="' + esc(s.url) + '" target="_blank" rel="noopener">' + esc(label) + ' ↗</a>';
+    }).join('');
+    return '<article class="standard-card law-pack-card" data-law-pack="' + esc(jur) + '">' +
+      '<div class="standard-top"><span class="standard-tag blue">' + esc(pickLang('当地法规库', 'Local law pack', '現地法令パック')) + '</span><span class="standard-status">' + esc(pack.asOf || '2026-12') + '</span></div>' +
+      '<h3>' + esc(name + ' · ' + pickLang('最新环境法规要点', 'latest environmental law key points', '最新環境法令の要点')) + '</h3>' +
+      '<div class="std-code">' + esc(pack.entries.length + pickLang(' 条要点', ' key points', ' 件の要点')) + '</div>' +
+      '<p>' + esc(lawPackNote(jur)) + '</p>' +
+      (sourceLinks ? '<div class="law-official-links">' + sourceLinks + '</div>' : '') + '</article>';
+  }
+
   function renderStandards() {
     const grid = $('#standards-grid');
     if (!grid) return;
+    const jur = currentJurisdiction();
+    const packCard = lawPackCard(jur);
+    const foreignNote = jur === 'CN' ? '' : '<div class="inline-note" style="grid-column:1/-1">' + esc(pickLang('以下为中国技术标准与数据卡片（内置展示）；当前法域的技术标准适用性请以当地官方要求为准。', 'The cards below are Chinese technical standards and data (built-in); applicability to the current jurisdiction should follow local official requirements.', '以下のカードは中国の技術基準・データ（内蔵）です。現在の法域での適用可否は現地の公式要件に従ってください。')) + '</div>';
     const S = DATA.SOURCES || {};
     const link = (key, text) => S[key] ? '<a class="standard-link" href="' + esc(S[key].url) + '" target="_blank" rel="noopener">' + esc(text || '查看官方来源') + ' →</a>' : '';
     const cards = [
@@ -1404,23 +1730,39 @@
       { tag: '数据', tone: 'blue', status: '2023 年全国及区域', title: '2023 年电力二氧化碳排放因子', code: '生态环境部、国家统计局', desc: '内置全国与六大区域电网因子，用于范围 2 外购电力排放核算。', url: S.gridFactor2023 && S.gridFactor2023.url },
       { tag: '入口', tone: 'blue', status: '持续更新', title: '生态环境部 · 法规与标准', code: '官方标准库', desc: '可查询现行有效的法律、行政法规、部门规章、国家标准、行业标准及征求意见稿；建议以官方原文核对。', url: S.standards && S.standards.url, linkText: '打开官方标准库' },
     ];
-    grid.innerHTML = cards.map((c) => '<article class="standard-card"><div class="standard-top"><span class="standard-tag ' + c.tone + '">' + esc(c.tag) + '</span><span class="standard-status">' + esc(c.status) + '</span></div><h3>' + esc(c.title) + '</h3><div class="std-code">' + esc(c.code) + '</div><p>' + esc(c.desc) + '</p>' + (c.url ? '<a class="standard-link" href="' + esc(c.url) + '" target="_blank" rel="noopener">' + esc(c.linkText || '查看官方来源') + ' →</a>' : '') + '</article>').join('');
+    grid.innerHTML = packCard + foreignNote + cards.map((c) => '<article class="standard-card"><div class="standard-top"><span class="standard-tag ' + c.tone + '">' + esc(c.tag) + '</span><span class="standard-status">' + esc(c.status) + '</span></div><h3>' + esc(c.title) + '</h3><div class="std-code">' + esc(c.code) + '</div><p>' + esc(c.desc) + '</p>' + (c.url ? '<a class="standard-link" href="' + esc(c.url) + '" target="_blank" rel="noopener">' + esc(c.linkText || '查看官方来源') + ' →</a>' : '') + '</article>').join('');
+    if (I18N) I18N.localizeRoot(grid);
+  }
+
+  function syncJurisdictionNote() {
+    const note = $('#jurisdiction-note');
+    if (!note) return;
+    const foreign = currentJurisdiction() !== 'CN';
+    note.hidden = !foreign;
+    if (foreign && !note.textContent.trim()) note.textContent = JURISDICTION_NOTE_ZH;
   }
 
   function renderRecent() {
     const el = $('#recent-list');
     if (!el) return;
     if (!state.recent.length) {
-      el.innerHTML = '<div class="recent-empty">还没有运行记录。运行一次示例后，摘要会出现在这里（仅保存在当前会话）。</div>';
+      el.innerHTML = '<div class="recent-empty">' + esc(pickLang('还没有运行记录。运行一次示例后，摘要会出现在这里（仅保存在当前会话）。', 'No runs yet. Run an example and its summary will appear here (kept for this session only).', '実行履歴はまだありません。サンプルを実行すると、ここに概要が表示されます（このセッション内のみ保存）。')) + '</div>';
       return;
     }
-    el.innerHTML = state.recent.map((r, i) => '<div class="recent-item"><span class="recent-dot' + (r.warn ? ' warn' : '') + '"></span><div class="recent-main"><b>' + esc(r.title) + '</b><small>' + esc(r.subtitle || '') + ' · ' + esc(formatRecentTime(r.time)) + '</small></div><span class="recent-steps">' + esc(r.steps || '') + '</span><button class="text-btn" type="button" data-recent="' + i + '">' + (r.type === 'tool' ? '打开工具' : '载入示例') + ' →</button></div>').join('');
+    el.innerHTML = state.recent.map((r, i) => {
+      const meta = r.type === 'tool' ? (TOOL_META[r.tool] || { label: r.title }) : null;
+      const title = r.type === 'project' ? pickLang('项目环境合规梳理', 'Project environmental compliance review', 'プロジェクト環境コンプライアンス整理')
+        : r.type === 'monitoring' ? pickLang('环境监测与碳核算评价', 'Environmental monitoring & carbon accounting assessment', '環境モニタリング・炭素会計評価')
+        : uiT(meta ? meta.label : r.title);
+      const action = r.type === 'tool' ? pickLang('打开工具', 'Open tool', 'ツールを開く') : pickLang('载入示例', 'Load example', '例を読み込む');
+      return '<div class="recent-item"><span class="recent-dot' + (r.warn ? ' warn' : '') + '"></span><div class="recent-main"><b>' + esc(title) + '</b><small>' + esc(localizeReportText(uiT(r.subtitle || ''))) + ' · ' + esc(formatRecentTime(r.time)) + '</small></div><span class="recent-steps">' + esc(r.steps || '') + '</span><button class="text-btn" type="button" data-recent="' + i + '">' + esc(action) + ' →</button></div>';
+    }).join('');
   }
 
   function formatRecentTime(ts) {
     const d = new Date(ts);
     if (Number.isNaN(d.getTime())) return '';
-    return d.toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+    return d.toLocaleString(currentLang() === 'zh' ? 'zh-CN' : currentLang() === 'ja' ? 'ja-JP' : 'en-US', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
   }
 
   /* ------------------------------ clipboard / download / toast ------------------------------ */
@@ -1493,8 +1835,17 @@
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
+  function projectExampleForCurrentJurisdiction() {
+    const jur = currentJurisdiction();
+    if (jur === 'CN') return PROJECT_EXAMPLE;
+    const topics = (LAW_QUERY_BY_JUR[jur] || LAW_QUERY_BY_JUR.INT || []).slice(0, 2);
+    const adapted = Object.assign({}, PROJECT_EXAMPLE, { 'p.law.queries': topics });
+    delete adapted['p.law.sources'];
+    return adapted;
+  }
+
   function loadProjectExample() {
-    applyProjectData(PROJECT_EXAMPLE);
+    applyProjectData(projectExampleForCurrentJurisdiction());
     toast('示例已载入，点击“运行项目合规流水线”查看结果');
   }
   function loadMonitoringExample() {
@@ -1505,7 +1856,7 @@
     const tool = TOOL_BY_NAME.get(state.tool);
     if (!tool) return;
     renderToolForm(tool);
-    const example = TOOL_EXAMPLES[tool.name];
+    const example = toolExample(tool.name);
     if (example) fillToolForm(tool, example);
     syncRows($('#tool-form'));
     toast('示例参数已填入，点击“运行此工具”查看结果');
@@ -1551,7 +1902,7 @@
       event.preventDefault();
       const kind = scenarioBtn.dataset.scenario;
       navigate(kind);
-      if (kind === 'project') { applyProjectData(PROJECT_EXAMPLE); await runProject(); }
+      if (kind === 'project') { applyProjectData(projectExampleForCurrentJurisdiction()); await runProject(); }
       else if (kind === 'monitoring') { applyMonitoringData(MONITORING_EXAMPLE); await runMonitoring(); }
       return;
     }
@@ -1561,7 +1912,7 @@
       const name = shortcut.dataset.toolShortcut;
       const tool = TOOL_BY_NAME.get(name);
       if (!tool) return;
-      openTool(name, TOOL_EXAMPLES[name] || null);
+      openTool(name, toolExample(name));
       navigate('tools');
       await runTool(tool);
       return;
@@ -1703,9 +2054,75 @@
     return data;
   }
 
+  /* ------------------------------ locale & law-pack refresh ------------------------------ */
+
+  function refreshLawSection() {
+    const old = $('#project-law-section');
+    if (!old || typeof projectLawSection !== 'function') return;
+    try {
+      const wrap = document.createElement('div');
+      wrap.innerHTML = projectLawSection(currentJurisdiction());
+      const next = wrap.firstElementChild;
+      if (next) old.replaceWith(next);
+    } catch (e) { /* 保留原表单，避免破坏用户输入 */ }
+  }
+
+  function rerenderLastResults() {
+    if (state.last.project) {
+      const panel = $('#project-result');
+      if (panel) renderPipelineResult(panel, state.last.project.result, pipelineOpts('project', state.last.project.args, state.last.project.result));
+    }
+    if (state.last.monitoring) {
+      const panel = $('#monitoring-result');
+      if (panel) renderPipelineResult(panel, state.last.monitoring.result, pipelineOpts('monitoring', state.last.monitoring.args, state.last.monitoring.result));
+    }
+    if (state.last.tool) {
+      const panel = $('#tool-result');
+      const last = state.last.tool;
+      if (panel) renderSingleToolResult(panel, last.tool, last.args, last.value, last.text, last.ms);
+    }
+  }
+
+  function registerLocaleEvents() {
+    if (!I18N) return;
+    const langSel = $('#lang-select');
+    if (langSel) langSel.addEventListener('change', () => I18N.applyLanguage(langSel.value));
+    const jurSel = $('#jurisdiction-select');
+    if (jurSel) jurSel.addEventListener('change', () => I18N.applyJurisdiction(jurSel.value, true));
+    document.addEventListener('env:languagechange', () => {
+      renderStandards();
+      refreshLawSection();
+      const form = $('#tool-form');
+      const tool = TOOL_BY_NAME.get(state.tool);
+      if (form && tool) {
+        let args = null;
+        try { args = gatherToolForm(form); } catch (e) { /* 允许重绘本工具 */ }
+        renderToolForm(tool);
+        if (args) { try { fillToolForm(tool, args); syncRows(form); } catch (e) { /* ignore */ } }
+        syncLawToolForm(form);
+      }
+      rerenderLastResults();
+      renderRecent();
+    });
+    document.addEventListener('env:jurisdictionchange', () => {
+      renderStandards();
+      refreshLawSection();
+      syncJurisdictionNote();
+      if (state.tool === 'env_law_search') {
+        const form = $('#tool-form');
+        const jSel = form && form.querySelector('[data-tool-field="jurisdiction"]');
+        if (jSel) { jSel.value = currentJurisdiction(); syncLawToolForm(form); }
+      }
+      renderRecent();
+    });
+  }
+
   /* ------------------------------ init ------------------------------ */
 
   function init() {
+    registerLocaleEvents();
+    if (I18N) I18N.syncControls();
+    if (I18N) I18N.startObserver();
     state.recent = loadRecent();
     const asOf = document.querySelector('[data-data-asof]');
     if (asOf && DATA.DATA_AS_OF) asOf.textContent = String(DATA.DATA_AS_OF).replace('-', '.');
@@ -1713,6 +2130,7 @@
     renderProjectForm();
     renderMonitoringForm();
     renderStandards();
+    syncJurisdictionNote();
     showEmptyResult($('#project-result'), 'project');
     showEmptyResult($('#monitoring-result'), 'monitoring');
     renderRecent();
@@ -1723,6 +2141,10 @@
     const hashView = (location.hash || '').replace('#', '');
     if (VIEWS.includes(hashView) && hashView !== 'overview') navigate(hashView);
     else navigate('overview');
+    if (I18N) {
+      document.documentElement.setAttribute('lang', I18N.lang === 'zh' ? 'zh-CN' : I18N.lang);
+      I18N.localizeRoot(document.documentElement);
+    }
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

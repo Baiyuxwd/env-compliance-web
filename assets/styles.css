@@ -179,6 +179,15 @@ ul { margin: 0; padding: 0; list-style: none; }
 .local-pill { display: inline-flex; align-items: center; gap: 8px; padding: 6px 11px; border: 1px solid var(--line); border-radius: 999px; background: rgba(255, 254, 251, 0.72); font-size: 11.5px; color: var(--ink-2); }
 .top-help { padding: 5px 0; border: 0; background: transparent; font-size: 12px; color: var(--muted); transition: color 0.2s; }
 .top-help:hover { color: var(--forest-800); }
+.locale-controls { display: flex; align-items: center; gap: 8px; }
+.locale-field { display: inline-flex; align-items: center; gap: 5px; padding: 4px 7px 4px 9px; border: 1px solid var(--line); border-radius: 10px; background: rgba(255, 254, 251, 0.72); font-size: 11px; color: var(--muted); }
+.locale-field > span { white-space: nowrap; }
+.locale-field select { max-width: 118px; border: 0; background: transparent; color: var(--ink); font: inherit; font-size: 11.5px; font-weight: 650; padding: 1px 0; cursor: pointer; outline: none; }
+.locale-field:focus-within { border-color: var(--forest-600); box-shadow: 0 0 0 3px rgba(43, 124, 105, 0.1); }
+.law-cn-fields[hidden], .law-foreign-note[hidden] { display: none; }
+.law-foreign-note { margin: 2px 0 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255, 254, 251, 0.66); font-size: 12px; line-height: 1.75; color: var(--ink-2); }
+.jurisdiction-note { margin: 0 0 18px; padding: 11px 15px; border: 1px solid #eadfc8; border-radius: 14px; background: linear-gradient(120deg, #fbf5e9, #faf8f1); font-size: 12.5px; line-height: 1.7; color: #6b5631; }
+.jurisdiction-note[hidden] { display: none; }
 .menu-btn { display: none; width: 38px; height: 38px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--paper); place-items: center; color: var(--ink); }
 .menu-btn svg { width: 19px; height: 19px; }
 
@@ -700,6 +709,9 @@ ul { margin: 0; padding: 0; list-style: none; }
   .crumb-root, .crumb-sep { display: none; }
   .local-pill { display: none; }
   .topbar-actions { gap: 8px; }
+  .locale-field { padding: 4px 6px; }
+  .locale-field > span { display: none; }
+  .locale-field select { max-width: 92px; }
   #main { padding: 16px 14px 36px; }
   .hero { padding: 30px 22px 28px; border-radius: 22px; min-height: 0; }
   .hero h1 { font-size: 34px; line-height: 1.28; margin: 14px 0 14px; }

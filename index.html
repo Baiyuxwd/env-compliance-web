@@ -82,17 +82,28 @@
           <span id="crumb-page">总览</span>
         </div>
         <div class="topbar-actions">
+          <div class="locale-controls" id="locale-controls" aria-label="语言与法域">
+            <label class="locale-field">
+              <span data-locale-label="lang">语言</span>
+              <select id="lang-select" aria-label="界面语言"></select>
+            </label>
+            <label class="locale-field">
+              <span data-locale-label="jurisdiction">法域</span>
+              <select id="jurisdiction-select" aria-label="适用法域"></select>
+            </label>
+          </div>
           <span class="local-pill"><i class="pulse-dot dark"></i>浏览器本地运行</span>
           <button class="top-help" type="button" data-goto="standards">数据口径</button>
         </div>
       </header>
 
       <main id="main">
+        <div class="jurisdiction-note" id="jurisdiction-note" hidden></div>
         <!-- ============================== 总览 ============================== -->
         <section class="view is-active" id="view-overview" data-view="overview">
           <div class="hero">
             <div class="hero-copy">
-              <div class="eyebrow light">ENVIRONMENTAL COMPLIANCE · CHINA</div>
+              <div class="eyebrow light">ENVIRONMENTAL COMPLIANCE · MULTI-JURISDICTION</div>
               <h1>把环境合规，<br />变成一次<span>清晰的判断。</span></h1>
               <p class="hero-lead">面向项目、监测与碳管理的本地计算工作台。输入数据，逐项对照现行法规与标准，得到一条条有依据、可追溯的初步结论。</p>
               <div class="hero-actions">
@@ -403,7 +414,11 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <noscript><div class="noscript">本工作台需要启用 JavaScript 才能在浏览器本地完成计算。</div></noscript>
+  <script src="assets/i18n-dicts.js"></script>
+  <script src="assets/i18n.js"></script>
+  <script src="assets/report-i18n.global.js"></script>
   <script src="assets/env.bundle.js"></script>
+  <script src="assets/laws-ja.js"></script>
   <script src="assets/app.js"></script>
 </body>
 </html>
