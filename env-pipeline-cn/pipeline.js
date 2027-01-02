@@ -398,6 +398,49 @@ function hazardLookupSpecs(args) {
 const PROJECT_WORKFLOW = WORKFLOW_REQUIREMENTS[0];
 const MONITORING_WORKFLOW = WORKFLOW_REQUIREMENTS[1];
 
+/* 碳管理步骤：碳核算与碳市场履约在两个流水线中行为一致，统一在此编排。 */
+async function runCarbonSteps(ctx, exec, steps, args) {
+  const cArgs = carbonArgs(args.carbon);
+  if (cArgs) {
+    await runToolStep(ctx, exec, steps, {
+      id: 'carbon-account',
+      label: '温室气体排放初步核算',
+      tool: 'carbon_account',
+      group: '碳管理',
+      args: cArgs,
+    });
+  }
+  const mArgs = carbonMarketArgs(args.carbonMarket);
+  if (!mArgs) return;
+  const emissionsGiven = mArgs.verifiedEmissions !== undefined;
+  const allowanceGiven = mArgs.allowance !== undefined;
+  if (emissionsGiven !== allowanceGiven) {
+    addFailed(steps, {
+      id: 'carbon-market',
+      label: '碳排放权交易履约初步评估',
+      tool: 'carbon_market_compliance',
+      group: '碳管理',
+      args: mArgs,
+      error: 'verifiedEmissions 与 allowance 必须同时提供或同时省略，当前仅提供了一个。',
+    });
+    return;
+  }
+  await runToolStep(ctx, exec, steps, {
+    id: 'carbon-market',
+    label: '碳排放权交易履约初步评估',
+    tool: 'carbon_market_compliance',
+    group: '碳管理',
+    args: mArgs,
+  });
+}
+
+/** 逐项调用同一工具：items 中的每一项生成一个步骤，缺失字段按空对象处理，交由工具返回明确的校验错误。 */
+async function runEach(ctx, exec, steps, items, build) {
+  for (const [index, raw] of (items ?? []).entries()) {
+    await runToolStep(ctx, exec, steps, build(raw ?? {}, index));
+  }
+}
+
 async function runProject(ctx, args, exec) {
   const steps = [];
   const notes = [];
@@ -445,7 +488,7 @@ async function runProject(ctx, args, exec) {
     });
     if (step.status === 'ok' && typeof step.value?.total === 'number') hazardMatches += step.value.total;
   }
-  const explicit = args.hazardousWaste ?? {};
+  const explicit = args.hazardousWaste && typeof args.hazardousWaste === 'object' ? args.hazardousWaste : {};
   const generator = explicit.generator !== undefined ? explicit.generator : (hazardMatches > 0 ? true : undefined);
   if (generator !== undefined || explicit.operator !== undefined) {
     await runToolStep(ctx, exec, steps, {
@@ -482,39 +525,7 @@ async function runProject(ctx, args, exec) {
     args: { riskLevel: args.riskLevel ?? '一般' },
   });
 
-  const cArgs = carbonArgs(args.carbon);
-  if (cArgs) {
-    await runToolStep(ctx, exec, steps, {
-      id: 'carbon-account',
-      label: '温室气体排放初步核算',
-      tool: 'carbon_account',
-      group: '碳管理',
-      args: cArgs,
-    });
-  }
-  const mArgs = carbonMarketArgs(args.carbonMarket);
-  if (mArgs) {
-    const emissionsGiven = mArgs.verifiedEmissions !== undefined;
-    const allowanceGiven = mArgs.allowance !== undefined;
-    if (emissionsGiven !== allowanceGiven) {
-      addFailed(steps, {
-        id: 'carbon-market',
-        label: '碳排放权交易履约初步评估',
-        tool: 'carbon_market_compliance',
-        group: '碳管理',
-        args: mArgs,
-        error: 'verifiedEmissions 与 allowance 必须同时提供或同时省略，当前仅提供了一个。',
-      });
-    } else {
-      await runToolStep(ctx, exec, steps, {
-        id: 'carbon-market',
-        label: '碳排放权交易履约初步评估',
-        tool: 'carbon_market_compliance',
-        group: '碳管理',
-        args: mArgs,
-      });
-    }
-  }
+  await runCarbonSteps(ctx, exec, steps, args);
 
   for (const [index, query] of (args.lawQueries ?? []).entries()) {
     const lawJurisdiction = args.lawJurisdiction ?? 'CN';
@@ -531,84 +542,47 @@ async function runProject(ctx, args, exec) {
   return finish(PROJECT_WORKFLOW, steps, notes);
 }
 
-function addHazardLookups(ctx, exec, steps, args, group) {
-  return (async () => {
-    for (const lookup of hazardLookupSpecs(args)) {
-      await runToolStep(ctx, exec, steps, {
-        id: lookup.id,
-        label: lookup.label,
-        tool: 'hazardous_waste_lookup',
-        group,
-        args: lookup.args,
-      });
-    }
-  })();
+async function addHazardLookups(ctx, exec, steps, args, group) {
+  for (const lookup of hazardLookupSpecs(args)) {
+    await runToolStep(ctx, exec, steps, {
+      id: lookup.id,
+      label: lookup.label,
+      tool: 'hazardous_waste_lookup',
+      group,
+      args: lookup.args,
+    });
+  }
 }
 
 async function runMonitoring(ctx, args, exec) {
   const steps = [];
   const notes = [];
 
-  const cArgs = carbonArgs(args.carbon);
-  if (cArgs) {
-    await runToolStep(ctx, exec, steps, {
-      id: 'carbon-account',
-      label: '温室气体排放初步核算',
-      tool: 'carbon_account',
-      group: '碳管理',
-      args: cArgs,
-    });
-  }
-  const mArgs = carbonMarketArgs(args.carbonMarket);
-  if (mArgs) {
-    const emissionsGiven = mArgs.verifiedEmissions !== undefined;
-    const allowanceGiven = mArgs.allowance !== undefined;
-    if (emissionsGiven !== allowanceGiven) {
-      addFailed(steps, {
-        id: 'carbon-market',
-        label: '碳排放权交易履约初步评估',
-        tool: 'carbon_market_compliance',
-        group: '碳管理',
-        args: mArgs,
-        error: 'verifiedEmissions 与 allowance 必须同时提供或同时省略，当前仅提供了一个。',
-      });
-    } else {
-      await runToolStep(ctx, exec, steps, {
-        id: 'carbon-market',
-        label: '碳排放权交易履约初步评估',
-        tool: 'carbon_market_compliance',
-        group: '碳管理',
-        args: mArgs,
-      });
-    }
-  }
+  await runCarbonSteps(ctx, exec, steps, args);
 
   ensureArray('wastewater', args.wastewater, 80);
-  for (const [index, item] of (args.wastewater ?? []).entries()) {
-    await runToolStep(ctx, exec, steps, {
-      id: `wastewater-${index + 1}`,
-      label: `污水排放判定：${item.pollutant}（${item.grade ?? '一级'}）`,
-      tool: 'wastewater_discharge_check',
-      group: '排放口与厂界',
-      args: compact({ pollutant: item.pollutant, value: item.value, grade: item.grade }),
-    });
-  }
+  await runEach(ctx, exec, steps, args.wastewater, (item, index) => ({
+    id: `wastewater-${index + 1}`,
+    label: `污水排放判定：${item.pollutant}（${item.grade ?? '一级'}）`,
+    tool: 'wastewater_discharge_check',
+    group: '排放口与厂界',
+    args: compact({ pollutant: item.pollutant, value: item.value, grade: item.grade }),
+  }));
 
   ensureArray('noise', args.noise, 80);
-  for (const [index, item] of (args.noise ?? []).entries()) {
-    await runToolStep(ctx, exec, steps, {
-      id: `noise-${index + 1}`,
-      label: `厂界噪声判定：${item.period ?? 'day'}（${item.areaClass ?? '1'}类）`,
-      tool: 'noise_emission_check',
-      group: '排放口与厂界',
-      args: compact({ value: item.value, areaClass: item.areaClass, period: item.period }),
-    });
-  }
+  await runEach(ctx, exec, steps, args.noise, (item, index) => ({
+    id: `noise-${index + 1}`,
+    label: `厂界噪声判定：${item.period ?? 'day'}（${item.areaClass ?? '1'}类）`,
+    tool: 'noise_emission_check',
+    group: '排放口与厂界',
+    args: compact({ value: item.value, areaClass: item.areaClass, period: item.period }),
+  }));
 
   ensureArray('air', args.air, 80);
   const explicitAir = Array.isArray(args.air) && args.air.length > 0;
   if (explicitAir) {
-    for (const [index, item] of args.air.entries()) {
+    for (const [index, raw] of args.air.entries()) {
+      const item = raw ?? {};
       await runToolStep(ctx, exec, steps, {
         id: `air-explicit-${index + 1}`,
         label: `环境空气达标判定：${item.pollutant}${item.averagingPeriod ? `（${item.averagingPeriod}）` : ''}`,
@@ -690,26 +664,22 @@ async function runMonitoring(ctx, args, exec) {
   }
 
   ensureArray('surfaceWater', args.surfaceWater, 80);
-  for (const [index, item] of (args.surfaceWater ?? []).entries()) {
-    await runToolStep(ctx, exec, steps, {
-      id: `surface-water-${index + 1}`,
-      label: `地表水质量判定：${item.indicator}（目标 ${item.standardClass ?? 'III'}类）`,
-      tool: 'surface_water_quality_check',
-      group: '水环境质量',
-      args: compact({ indicator: item.indicator, value: item.value, standardClass: item.standardClass }),
-    });
-  }
+  await runEach(ctx, exec, steps, args.surfaceWater, (item, index) => ({
+    id: `surface-water-${index + 1}`,
+    label: `地表水质量判定：${item.indicator}（目标 ${item.standardClass ?? 'III'}类）`,
+    tool: 'surface_water_quality_check',
+    group: '水环境质量',
+    args: compact({ indicator: item.indicator, value: item.value, standardClass: item.standardClass }),
+  }));
 
   ensureArray('groundwater', args.groundwater, 80);
-  for (const [index, item] of (args.groundwater ?? []).entries()) {
-    await runToolStep(ctx, exec, steps, {
-      id: `groundwater-${index + 1}`,
-      label: `地下水质量单指标分类：${item.indicator}`,
-      tool: 'groundwater_quality_check',
-      group: '水环境质量',
-      args: compact({ indicator: item.indicator, value: item.value, targetClass: item.targetClass }),
-    });
-  }
+  await runEach(ctx, exec, steps, args.groundwater, (item, index) => ({
+    id: `groundwater-${index + 1}`,
+    label: `地下水质量单指标分类：${item.indicator}`,
+    tool: 'groundwater_quality_check',
+    group: '水环境质量',
+    args: compact({ indicator: item.indicator, value: item.value, targetClass: item.targetClass }),
+  }));
 
   if (args.indoor && Object.keys(args.indoor).length > 0) {
     await runToolStep(ctx, exec, steps, {

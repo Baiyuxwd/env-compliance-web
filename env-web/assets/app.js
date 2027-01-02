@@ -8,7 +8,10 @@
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const pad2 = (n) => String(n).padStart(2, '0');
-  const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 30)));
+  const nextFrame = () => new Promise((resolve) => {
+    const run = () => setTimeout(resolve, 0);
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run); else run();
+  });
 
   const core = window.EnvCore;
   if (!core || !core.data || !Array.isArray(core.tools) || typeof core.buildPipelineTools !== 'function') {
@@ -35,19 +38,29 @@
     return l === 'en' ? en : l === 'ja' ? ja : zh;
   }
 
-  /** 把一段报告文本按当前界面语言转换；未提供目标语言翻译器时回退到英文，再回退原文。 */
+  /** 把一段报告文本按当前界面语言转换；未提供目标语言翻译器时回退到英文，再回退原文。结果按 (lang, text) 缓存。 */
+  const reportTextCache = new Map();
+  const REPORT_CACHE_MAX = 120;
   function localizeReportText(text) {
     if (!text || currentLang() === 'zh') return text;
     const l = currentLang();
+    const key = l + '\u0000' + text;
+    const hit = reportTextCache.get(key);
+    if (hit !== undefined) return hit;
     const tr = window.ReportI18n || {};
+    let out = text;
     try {
-      if (l === 'ja' && typeof tr.translateReportToJapanese === 'function') return tr.translateReportToJapanese(text);
-      if (typeof tr.translateReportToEnglish === 'function') return tr.translateReportToEnglish(text);
-      if (typeof tr.translateReportToJapanese === 'function') return tr.translateReportToJapanese(text);
+      if (l === 'ja' && typeof tr.translateReportToJapanese === 'function') out = tr.translateReportToJapanese(text);
+      else if (typeof tr.translateReportToEnglish === 'function') out = tr.translateReportToEnglish(text);
+      else if (typeof tr.translateReportToJapanese === 'function') out = tr.translateReportToJapanese(text);
     } catch (err) {
-      return text;
+      out = text;
     }
-    return text;
+    if (tr && (typeof tr.translateReportToEnglish === 'function' || typeof tr.translateReportToJapanese === 'function')) {
+      if (reportTextCache.size >= REPORT_CACHE_MAX) reportTextCache.clear();
+      reportTextCache.set(key, out);
+    }
+    return out;
   }
 
   /* 日本語UI・日本法域では、内蔵の日本法令パックを日本語の要約で表示する。 */
@@ -458,6 +471,29 @@
       '<button type="button" class="row-add" data-add-row="' + esc(rowType) + '"><i>＋</i>' + esc(addLabel) + '</button>';
   }
 
+  /* 碳核算、碳市场字段在项目/监测两张表单中结构一致，仅字段前缀（p./m.）不同。 */
+  const CARBON_REGION_OPTIONS = ['全国', '华北', '东北', '华东', '华中', '西北', '南方'].map((v) => [v, v]);
+  const CARBON_MARKET_KEYS = ['verifiedEmissions', 'allowance', 'marketPrice', 'hasDataQualityIssues'];
+
+  function carbonFieldsHtml(prefix) {
+    return '<div class="form-grid">' +
+      fieldHtml({ label: '电网因子区域', attrValue: prefix + 'carbon.region', type: 'select', options: CARBON_REGION_OPTIONS, default: '全国', ignore: true }) +
+      fieldHtml({ label: '外购电量（kWh）', attrValue: prefix + 'carbon.electricityKwh', type: 'number', placeholder: '如 10000' }) +
+      fieldHtml({ label: '营业收入（万元）', attrValue: prefix + 'carbon.revenue', type: 'number', placeholder: '如 5000' }) +
+      '</div>' +
+      rowsBlock('carbonActivities', '尚未添加自定义活动；外购电力快捷输入会单独核算。', '添加活动数据');
+  }
+
+  function carbonMarketFieldsHtml(prefix, note) {
+    return '<div class="form-grid">' +
+      fieldHtml({ label: '核查确认排放量（tCO₂e）', attrValue: prefix + 'carbonMarket.verifiedEmissions', type: 'number', placeholder: '如 9000' }) +
+      fieldHtml({ label: '免费分配配额（tCO₂e）', attrValue: prefix + 'carbonMarket.allowance', type: 'number', placeholder: '如 8000' }) +
+      fieldHtml({ label: '市场价（元/吨，可选）', attrValue: prefix + 'carbonMarket.marketPrice', type: 'number', placeholder: '如 90' }) +
+      fieldHtml({ label: '存在数据质量/台账/报告真实性问题线索？', attrValue: prefix + 'carbonMarket.hasDataQualityIssues', type: 'bool3', allowEmpty: true, emptyLabel: '未指定（默认否）' }) +
+      '</div>' +
+      (note ? '<div class="inline-note">' + esc(note) + '</div>' : '');
+  }
+
   function rowHtml(def) {
     return '<div class="row-item"><button type="button" class="row-remove" data-row-remove aria-label="删除这一行">×</button><div class="row-grid">' +
       def.fields.map((f) => fieldHtml(Object.assign({}, f, { attr: 'data-row-field', attrValue: f.name, wide: false }))).join('') +
@@ -658,23 +694,10 @@
       fieldHtml({ label: '企业环境风险等级', attrValue: 'p.risk.level', type: 'select', options: [['一般', '一般'], ['较大', '较大'], ['重大', '重大']], default: '一般' }) +
       '</div>';
     const s5 = enableBar('p.carbon', '碳核算', '可选 · 外购电力 + 自定义活动') +
-      '<div class="enable-group is-disabled" data-group="p.carbon">' +
-      '<div class="form-grid">' +
-      fieldHtml({ label: '电网因子区域', attrValue: 'p.carbon.region', type: 'select', options: [['全国', '全国'], ['华北', '华北'], ['东北', '东北'], ['华东', '华东'], ['华中', '华中'], ['西北', '西北'], ['南方', '南方']], default: '全国', ignore: true }) +
-      fieldHtml({ label: '外购电量（kWh）', attrValue: 'p.carbon.electricityKwh', type: 'number', placeholder: '如 10000' }) +
-      fieldHtml({ label: '营业收入（万元）', attrValue: 'p.carbon.revenue', type: 'number', placeholder: '如 5000' }) +
-      '</div>' +
-      rowsBlock('carbonActivities', '尚未添加自定义活动；外购电力快捷输入会单独核算。', '添加活动数据') +
-      '</div>';
+      '<div class="enable-group is-disabled" data-group="p.carbon">' + carbonFieldsHtml('p.') + '</div>';
     const s6 = enableBar('p.carbonMarket', '碳市场履约', '可选 · 缺口与罚款区间测算') +
       '<div class="enable-group is-disabled" data-group="p.carbonMarket">' +
-      '<div class="form-grid">' +
-      fieldHtml({ label: '核查确认排放量（tCO₂e）', attrValue: 'p.carbonMarket.verifiedEmissions', type: 'number', placeholder: '如 9000' }) +
-      fieldHtml({ label: '免费分配配额（tCO₂e）', attrValue: 'p.carbonMarket.allowance', type: 'number', placeholder: '如 8000' }) +
-      fieldHtml({ label: '市场价（元/吨，可选）', attrValue: 'p.carbonMarket.marketPrice', type: 'number', placeholder: '如 90' }) +
-      fieldHtml({ label: '存在数据质量/台账/报告真实性问题线索？', attrValue: 'p.carbonMarket.hasDataQualityIssues', type: 'bool3', allowEmpty: true, emptyLabel: '未指定（默认否）' }) +
-      '</div>' +
-      '<div class="inline-note">核查排放量与免费配额需同时填写；市场价留空则仅评估缺口，不测算罚款区间。</div>' +
+      carbonMarketFieldsHtml('p.', '核查排放量与免费配额需同时填写；市场价留空则仅评估缺口，不测算罚款区间。') +
       '</div>';
     const lawJur = currentJurisdiction();
     const s7 = lawProjectFieldsHtml(lawJur);
@@ -739,37 +762,39 @@
     }
   }
 
+  function fieldCount(el) {
+    if (el.closest('.is-disabled')) return 0;
+    const kind = el.dataset.kind;
+    if (kind === 'checks') return $$('input[type="checkbox"]:checked', el).length;
+    if (kind === 'checkbox') return el.checked ? 1 : 0;
+    if (kind === 'bool3') return el.value !== '' && el.value !== 'false' ? 1 : 0;
+    return String(el.value || '').trim() !== '' ? 1 : 0;
+  }
+
   function updateSectionCounts(form) {
     if (!form) return;
-    for (const details of $$('details.form-section', form)) {
+    const sections = $$('details.form-section', form);
+    let sum = 0;
+    for (const details of sections) {
       const body = $('.sec-body', details);
       if (!body) continue;
       let count = 0;
-      for (const el of $$('[data-field]', body)) {
-        if (el.closest('.is-disabled')) continue;
-        if (el.dataset.kind === 'checks') count += $$('input[type="checkbox"]:checked', el).length;
-        else if (el.dataset.kind === 'checkbox') { if (el.checked) count += 1; }
-        else if (el.dataset.kind === 'bool3') { if (el.value !== '' && el.value !== 'false') count += 1; }
-        else if (String(el.value || '').trim() !== '') count += 1;
-      }
+      for (const el of $$('[data-field]', body)) count += fieldCount(el);
       for (const list of $$('.rows-list', body)) {
-        if (list.closest('.is-disabled')) continue;
-        count += list.children.length;
+        if (!list.closest('.is-disabled')) count += list.children.length;
       }
+      sum += count;
       const badge = $('[data-sec-count]', details);
-      if (badge) badge.textContent = count ? count + ' 项已填' : '待填写';
-      if (form.id === 'project-form' || form.id === 'monitoring-form') {
-        const total = $$('details.form-section', form);
-        if (details === total[0]) {
-          const sum = $$('details.form-section', form).reduce((acc, sec) => {
-            const b = $('[data-sec-count]', sec);
-            const m = b ? /(\d+)\s*项已填/.exec(b.textContent) : null;
-            return acc + (m ? Number(m[1]) : 0);
-          }, 0);
-          const badgeTip = form.id === 'project-form' ? $('#project-filled') : $('#monitoring-filled');
-          if (badgeTip) badgeTip.textContent = '已填 ' + sum + ' 项';
-        }
+      if (badge) {
+        const next = count ? count + ' 项已填' : '待填写';
+        if (badge.textContent !== next) badge.textContent = next;
       }
+    }
+    const tipId = form.id === 'project-form' ? '#project-filled' : form.id === 'monitoring-form' ? '#monitoring-filled' : '';
+    const badgeTip = tipId ? $(tipId) : null;
+    if (badgeTip) {
+      const next = '已填 ' + sum + ' 项';
+      if (badgeTip.textContent !== next) badgeTip.textContent = next;
     }
   }
 
@@ -781,19 +806,54 @@
     updateSectionCounts(form);
   }
 
-  function applyProjectData(data) {
-    const form = $('#project-form');
+  function applyRows(form, rows) {
+    for (const [rowType, items] of Object.entries(rows || {})) {
+      const list = form.querySelector('.rows-list[data-row-type="' + rowType + '"]');
+      if (!list || !Array.isArray(items)) continue;
+      for (const item of items) addRowToList(list, item);
+    }
+  }
+
+  function fillForm(form, html, data) {
     if (!form) return;
-    form.innerHTML = projectFormHtml();
+    form.innerHTML = html;
     applyFormData(form, data);
+    applyRows(form, data && data._rows);
     syncEnabledFromValues(form);
     syncRows(form);
     updateSectionCounts(form);
   }
 
+  function applyProjectData(data) {
+    fillForm($('#project-form'), projectFormHtml(), data);
+  }
+
   function resetProjectForm() {
     renderProjectForm();
     showEmptyResult($('#project-result'), 'project');
+  }
+
+  /* 碳核算 / 碳市场收集：项目表单（p.）与监测表单（m.）共用同一字段结构。 */
+  function gatherCarbon(form, prefix) {
+    const carbon = {};
+    const regionEl = form.querySelector('[data-field="' + prefix + 'carbon.region"]');
+    if (regionEl && regionEl.value) carbon.region = regionEl.value;
+    const kwh = fieldIn(form, prefix + 'carbon.electricityKwh');
+    if (kwh !== undefined) carbon.electricityKwh = kwh;
+    const revenue = fieldIn(form, prefix + 'carbon.revenue');
+    if (revenue !== undefined) carbon.revenue = revenue;
+    const acts = collectRowsFromList(form.querySelector('.rows-list[data-row-type="carbonActivities"]'), 'carbonActivities');
+    if (acts.length) carbon.activities = acts;
+    return carbon;
+  }
+
+  function gatherCarbonMarket(form, prefix) {
+    const cm = {};
+    for (const key of CARBON_MARKET_KEYS) {
+      const v = fieldIn(form, prefix + 'carbonMarket.' + key);
+      if (v !== undefined) cm[key] = v;
+    }
+    return cm;
   }
 
   function gatherProject(form) {
@@ -845,31 +905,8 @@
       args.wasteCodes = codeRows.map((r) => r.code).filter(Boolean);
     }
 
-    if (form.querySelector('[data-enable="p.carbon"]').checked) {
-      const carbon = {};
-      const region = form.querySelector('[data-field="p.carbon.region"]').value;
-      if (region) carbon.region = region;
-      const kwh = readValue(form.querySelector('[data-field="p.carbon.electricityKwh"]'));
-      if (kwh !== undefined) carbon.electricityKwh = kwh;
-      const revenue = readValue(form.querySelector('[data-field="p.carbon.revenue"]'));
-      if (revenue !== undefined) carbon.revenue = revenue;
-      const acts = collectRowsFromList(form.querySelector('.rows-list[data-row-type="carbonActivities"]'), 'carbonActivities');
-      if (acts.length) carbon.activities = acts;
-      args.carbon = carbon;
-    }
-
-    if (form.querySelector('[data-enable="p.carbonMarket"]').checked) {
-      const cm = {};
-      const verified = readValue(form.querySelector('[data-field="p.carbonMarket.verifiedEmissions"]'));
-      if (verified !== undefined) cm.verifiedEmissions = verified;
-      const allowance = readValue(form.querySelector('[data-field="p.carbonMarket.allowance"]'));
-      if (allowance !== undefined) cm.allowance = allowance;
-      const price = readValue(form.querySelector('[data-field="p.carbonMarket.marketPrice"]'));
-      if (price !== undefined) cm.marketPrice = price;
-      const issues = readValue(form.querySelector('[data-field="p.carbonMarket.hasDataQualityIssues"]'));
-      if (issues !== undefined) cm.hasDataQualityIssues = issues;
-      args.carbonMarket = cm;
-    }
+    if (form.querySelector('[data-enable="p.carbon"]').checked) args.carbon = gatherCarbon(form, 'p.');
+    if (form.querySelector('[data-enable="p.carbonMarket"]').checked) args.carbonMarket = gatherCarbonMarket(form, 'p.');
     return args;
   }
 
@@ -882,7 +919,8 @@
       if (args.carbonMarket.verifiedEmissions === undefined || args.carbonMarket.allowance === undefined) return '碳市场模块需同时填写“核查确认排放量”和“免费分配配额”。';
     }
     const hwEnabled = $('#project-form [data-enable="p.hazardousWaste"]').checked;
-    if (hwEnabled && !args.wasteQueries.length && !args.wasteCodes.length) return '已勾选危废查询，请至少选择一个关键词或添加一条危废代码。';
+    // 仅勾选“从事危废经营活动”时也构成有效的危废模块输入，不强制再选关键词或代码。
+    if (hwEnabled && args.hazardousWaste.operator !== true && !args.wasteQueries.length && !args.wasteCodes.length) return '已勾选危废查询，请至少选择一个关键词或添加一条危废代码。';
     return null;
   }
 
@@ -920,23 +958,10 @@
 
   function monitoringFormHtml() {
     const s1 = enableBar('m.carbon', '碳核算', '可选 · 外购电力 + 自定义活动') +
-      '<div class="enable-group is-disabled" data-group="m.carbon">' +
-      '<div class="form-grid">' +
-      fieldHtml({ label: '电网因子区域', attrValue: 'm.carbon.region', type: 'select', options: [['全国', '全国'], ['华北', '华北'], ['东北', '东北'], ['华东', '华东'], ['华中', '华中'], ['西北', '西北'], ['南方', '南方']], default: '全国', ignore: true }) +
-      fieldHtml({ label: '外购电量（kWh）', attrValue: 'm.carbon.electricityKwh', type: 'number', placeholder: '如 10000' }) +
-      fieldHtml({ label: '营业收入（万元）', attrValue: 'm.carbon.revenue', type: 'number', placeholder: '如 5000' }) +
-      '</div>' +
-      rowsBlock('carbonActivities', '尚未添加自定义活动；外购电力快捷输入会单独核算。', '添加活动数据') +
-      '</div>';
+      '<div class="enable-group is-disabled" data-group="m.carbon">' + carbonFieldsHtml('m.') + '</div>';
 
     const s2 = enableBar('m.carbonMarket', '碳市场履约', '可选 · 核查排放量与免费配额同时填写') +
-      '<div class="enable-group is-disabled" data-group="m.carbonMarket">' +
-      '<div class="form-grid">' +
-      fieldHtml({ label: '核查确认排放量（tCO₂e）', attrValue: 'm.carbonMarket.verifiedEmissions', type: 'number', placeholder: '如 9000' }) +
-      fieldHtml({ label: '免费分配配额（tCO₂e）', attrValue: 'm.carbonMarket.allowance', type: 'number', placeholder: '如 8000' }) +
-      fieldHtml({ label: '市场价（元/吨，可选）', attrValue: 'm.carbonMarket.marketPrice', type: 'number', placeholder: '如 90' }) +
-      fieldHtml({ label: '存在数据质量/台账/报告真实性问题线索？', attrValue: 'm.carbonMarket.hasDataQualityIssues', type: 'bool3', allowEmpty: true, emptyLabel: '未指定（默认否）' }) +
-      '</div></div>';
+      '<div class="enable-group is-disabled" data-group="m.carbonMarket">' + carbonMarketFieldsHtml('m.') + '</div>';
 
     const s3 = enableBar('m.wastewater', '污水排放', '可选 · GB 8978-1996 一级/二级/三级') +
       '<div class="enable-group is-disabled" data-group="m.wastewater">' +
@@ -1003,19 +1028,7 @@
   }
 
   function applyMonitoringData(data) {
-    const form = $('#monitoring-form');
-    if (!form) return;
-    form.innerHTML = monitoringFormHtml();
-    applyFormData(form, data);
-    const rows = data._rows || {};
-    for (const [rowType, items] of Object.entries(rows)) {
-      const list = form.querySelector('.rows-list[data-row-type="' + rowType + '"]');
-      if (!list || !Array.isArray(items)) continue;
-      for (const item of items) addRowToList(list, item);
-    }
-    syncEnabledFromValues(form);
-    syncRows(form);
-    updateSectionCounts(form);
+    fillForm($('#monitoring-form'), monitoringFormHtml(), data);
   }
 
   function resetMonitoringForm() {
@@ -1036,30 +1049,8 @@
 
   function gatherMonitoring(form) {
     const args = {};
-    if (enabled('m.carbon')) {
-      const carbon = {};
-      const region = form.querySelector('[data-field="m.carbon.region"]').value;
-      if (region) carbon.region = region;
-      const kwh = fieldIn(form, 'm.carbon.electricityKwh');
-      if (kwh !== undefined) carbon.electricityKwh = kwh;
-      const revenue = fieldIn(form, 'm.carbon.revenue');
-      if (revenue !== undefined) carbon.revenue = revenue;
-      const acts = collectRowsFromList(form.querySelector('[data-group="m.carbon"] .rows-list[data-row-type="carbonActivities"]'), 'carbonActivities');
-      if (acts.length) carbon.activities = acts;
-      args.carbon = carbon;
-    }
-    if (enabled('m.carbonMarket')) {
-      const cm = {};
-      const verified = fieldIn(form, 'm.carbonMarket.verifiedEmissions');
-      if (verified !== undefined) cm.verifiedEmissions = verified;
-      const allowance = fieldIn(form, 'm.carbonMarket.allowance');
-      if (allowance !== undefined) cm.allowance = allowance;
-      const price = fieldIn(form, 'm.carbonMarket.marketPrice');
-      if (price !== undefined) cm.marketPrice = price;
-      const issues = fieldIn(form, 'm.carbonMarket.hasDataQualityIssues');
-      if (issues !== undefined) cm.hasDataQualityIssues = issues;
-      args.carbonMarket = cm;
-    }
+    if (enabled('m.carbonMarket')) args.carbonMarket = gatherCarbonMarket(form, 'm.');
+    if (enabled('m.carbon')) args.carbon = gatherCarbon(form, 'm.');
     if (enabled('m.wastewater')) args.wastewater = collectRowsFromList(form.querySelector('[data-group="m.wastewater"] .rows-list'), 'wastewater');
     if (enabled('m.noise')) args.noise = collectRowsFromList(form.querySelector('[data-group="m.noise"] .rows-list'), 'noise');
     if (enabled('m.aqi')) {
@@ -1335,7 +1326,7 @@
       }
       const el = form.querySelector('[data-tool-field="' + key + '"]');
       if (!el) continue;
-      if (el.dataset.kind === 'bool3') el.value = String(!!val);
+      if (el.dataset.kind === 'bool3') el.value = val === true || val === 'true' ? 'true' : 'false';
       else el.value = String(val);
       if (tool.name === 'air_quality_check' && key === 'pollutant') {
         const a = form.querySelector('[data-tool-field="averagingPeriod"]');
@@ -1414,8 +1405,10 @@
       if (/^【.*】$/.test(t)) return '<div class="txt-heading">' + esc(t) + '</div>';
       let cls = 'txt-line';
       if (/^(\d+[.、)]|[-•·]|[（(]\d+[)）]|\[[A-Z]+\])/.test(t)) cls += ' is-list';
-      const bad = /不达标|不合格|超标|未通过|超过标准|拒绝|失败|违法|罚款|超出限值|未达标|不適合|超過|違反|失敗|\b(non-?compliant|not compliant|exceed(?:s|ed)?|fail(?:ed|ure)?|violation|penalt(?:y|ies)|over limit|unqualified|rejected)\b/i.test(t);
-      const good = /未超标|达标|合格|未检出|符合|通过|无风险|无缺口|未超过|适合|適合|適合|\b(compliant|pass(?:ed|es)?|qualified|within limit|no risk|no shortfall|meets?)\b/i.test(t);
+      // 否定表达先剔除再判“坏”，避免“未超标/未超过限值”被 /超标/ 误判；同时“不符合/不合格/不达标”优先判坏。
+      const forBad = t.replace(/未超标|未超过|未超出|未检出|不超过|不超标|不大于/g, '');
+      const bad = /不达标|不合格|不符合|未达标|未通过|未符合|超标|超过标准|超出限值|超过限值|拒绝|失败|违法|罚款|不適合|超過|違反|失敗|\b(non-?compliant|not compliant|discrepan|exceed(?:s|ed)?|fail(?:ed|ure)?|violation|penalt(?:y|ies)|over limit|unqualified|rejected)\b/i.test(forBad);
+      const good = /未超标|未超过|未超出|未检出|持平|达标|合格|符合|通过|无风险|无缺口|适合|適合|\b(compliant|pass(?:ed|es)?|qualified|within limit|no risk|no shortfall|meets?)\b/i.test(t);
       if (bad) cls += ' is-bad';
       else if (good) cls += ' is-good';
       else if (/提示|注意|建议|风险|预警|须|需|应当|不得|推奨|注意|リスク|要確認|\b(note|caution|advice|recommend(?:ed|ation)?|risk|warning|should|must|require(?:d|s)?)\b/i.test(t)) cls += ' is-warn';
@@ -1444,6 +1437,7 @@
 
   function showEmptyResult(panel, kind) {
     if (!panel) return;
+    panel.removeAttribute('data-i18n-skip');
     const cfg = kind === 'project'
       ? { title: '项目合规路径将在这里展开', desc: '填写左侧项目画像与各模块信息，或点击“载入示例”，一次运行 8 类工具。', chips: ['环评分类', '排污许可', '固废危废', '应急预案', '碳核算', '法规检索'] }
       : { title: '监测评价报告将在这里生成', desc: '启用碳核算、空气、水、噪声或室内评价模块，或载入示例体验完整编排。', chips: ['碳核算', 'AQI', '废水噪声', '地表水/地下水', '室内空气', '危废查询'] };
@@ -1454,11 +1448,13 @@
 
   function showLoading(panel, title, sub) {
     if (!panel) return;
+    panel.removeAttribute('data-i18n-skip');
     panel.innerHTML = '<div class="loading-state"><span class="spinner"></span><b>' + esc(title) + '</b><small>' + esc(sub) + '</small></div>';
   }
 
   function showError(panel, message) {
     if (!panel) return;
+    panel.removeAttribute('data-i18n-skip');
     panel.innerHTML = '<div class="error-state"><div class="error-badge">!</div><h3>无法完成本次计算</h3><p>' + esc(message || '发生未知错误，请检查输入后重试。') + '</p></div>';
     panel._copyText = '';
     panel._filename = '';
@@ -1537,6 +1533,7 @@
       '<div class="result-disclaimer">' + esc(localizedDisclaimer) + '</div>';
     panel._copyText = buildPipelineText(result, opts);
     panel._filename = safeFileName(pickLang('清源-', 'ClearSource-', '清源-') + opts.title + '-' + dateStamp() + '.txt');
+    panel.setAttribute('data-i18n-skip', '1'); // 内容已按当前语言本地化，避免 MutationObserver 重复遍历
   }
 
   function renderSingleToolResult(panel, tool, args, value, text, ms) {
@@ -1557,6 +1554,7 @@
       '<div class="result-disclaimer">' + esc(localizedDisclaimer) + '</div>';
     panel._copyText = displayText + '\n\n—— ' + displayLabel + ' · ' + formatDateTime() + '\n' + localizedDisclaimer;
     panel._filename = safeFileName(pickLang('清源-', 'ClearSource-', '清源-') + displayLabel + '-' + dateStamp() + '.txt');
+    panel.setAttribute('data-i18n-skip', '1'); // 内容已按当前语言本地化，避免 MutationObserver 重复遍历
   }
 
   /* ------------------------------ run actions ------------------------------ */
@@ -1945,7 +1943,7 @@
       const item = state.recent[Number(recentBtn.dataset.recent)];
       if (!item) return;
       if (item.type === 'project') {
-        applyProjectData(Object.assign({}, PROJECT_EXAMPLE, item.args || {}));
+        applyProjectData(projectArgsToFormData(item.args));
         navigate('project');
         toast('已按最近一次项目参数载入，可点击运行复算');
       } else if (item.type === 'monitoring') {
@@ -2028,20 +2026,56 @@
     }
   });
 
+  /* 把流水线参数中的碳核算 / 碳市场部分回填为表单字段值（p. 或 m. 前缀）。 */
+  function carbonArgsToFormData(args, prefix, data) {
+    const c = args.carbon || {};
+    if (c.region) data[prefix + 'carbon.region'] = c.region;
+    if (c.electricityKwh !== undefined) data[prefix + 'carbon.electricityKwh'] = c.electricityKwh;
+    if (c.revenue !== undefined) data[prefix + 'carbon.revenue'] = c.revenue;
+    if (Array.isArray(c.activities) && c.activities.length) data._rows.carbonActivities = c.activities;
+    const m = args.carbonMarket || {};
+    for (const key of CARBON_MARKET_KEYS) {
+      if (m[key] === undefined) continue;
+      data[prefix + 'carbonMarket.' + key] = key === 'hasDataQualityIssues' ? String(!!m[key]) : m[key];
+    }
+  }
+
+  function projectArgsToFormData(args) {
+    const a = args || {};
+    const data = { _rows: {} };
+    const p = a.project || {};
+    if (p.category) data['project.category'] = p.category;
+    if (p.constructionNature) data['project.constructionNature'] = p.constructionNature;
+    if (p.isSensitiveArea !== undefined) data['project.isSensitiveArea'] = String(p.isSensitiveArea);
+    if (a.permitLevel) data['p.permit.level'] = a.permitLevel;
+    if (a.riskLevel) data['p.risk.level'] = a.riskLevel;
+    const hw = a.hazardousWaste || {};
+    if (hw.operator !== undefined) data['p.hazardousWaste.operator'] = String(!!hw.operator);
+    if (Array.isArray(a.wasteQueries) && a.wasteQueries.length) data['p.hazardousWaste.queries'] = a.wasteQueries;
+    if (Array.isArray(a.wasteCodes) && a.wasteCodes.length) data._rows.wasteCode = a.wasteCodes.map((c) => ({ code: typeof c === 'string' ? c : c.code }));
+    carbonArgsToFormData(a, 'p.', data);
+    const queries = Array.isArray(a.lawQueries) ? a.lawQueries : [];
+    const jur = a.lawJurisdiction || 'CN';
+    if (jur === 'CN') {
+      const preset = queries.filter((q) => LAW_OPTIONS.some(([k]) => k === q));
+      const custom = queries.filter((q) => !LAW_OPTIONS.some(([k]) => k === q));
+      if (preset.length) data['p.law.queries'] = preset;
+      if (custom.length) data['p.law.customQuery'] = custom[0];
+      const src = a.lawSource || 'all';
+      data['p.law.sources'] = src === 'all' ? ['code', 'carbon'] : [src];
+    } else {
+      const topics = (LAW_QUERY_BY_JUR[jur] || LAW_QUERY_BY_JUR.INT || []);
+      const preset = queries.filter((q) => topics.includes(q));
+      const custom = queries.filter((q) => !topics.includes(q));
+      if (preset.length) data['p.law.queries'] = preset;
+      if (custom.length) data['p.law.customQuery'] = custom[0];
+    }
+    return data;
+  }
+
   function recentToMonitoringData(args) {
     const data = { _rows: {} };
-    if (args.carbon) {
-      if (args.carbon.region) data['m.carbon.region'] = args.carbon.region;
-      if (args.carbon.electricityKwh !== undefined) data['m.carbon.electricityKwh'] = args.carbon.electricityKwh;
-      if (args.carbon.revenue !== undefined) data['m.carbon.revenue'] = args.carbon.revenue;
-      if (args.carbon.activities && args.carbon.activities.length) data._rows.carbonActivities = args.carbon.activities;
-    }
-    if (args.carbonMarket) {
-      if (args.carbonMarket.verifiedEmissions !== undefined) data['m.carbonMarket.verifiedEmissions'] = args.carbonMarket.verifiedEmissions;
-      if (args.carbonMarket.allowance !== undefined) data['m.carbonMarket.allowance'] = args.carbonMarket.allowance;
-      if (args.carbonMarket.marketPrice !== undefined) data['m.carbonMarket.marketPrice'] = args.carbonMarket.marketPrice;
-      if (args.carbonMarket.hasDataQualityIssues !== undefined) data['m.carbonMarket.hasDataQualityIssues'] = String(args.carbonMarket.hasDataQualityIssues);
-    }
+    carbonArgsToFormData(args, 'm.', data);
     if (args.wastewater) data._rows.wastewater = args.wastewater;
     if (args.noise) data._rows.noise = args.noise;
     if (args.air) data._rows.air = args.air;
@@ -2147,6 +2181,15 @@
     }
   }
 
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
-  else init();
+  function boot() {
+    // 非中文界面：先按需载入界面词典 / 报告翻译器（首次打开非中文浏览器时），再初始化渲染。
+    if (I18N && I18N.lang !== 'zh' && typeof I18N.ensureLanguagePack === 'function') {
+      I18N.ensureLanguagePack(I18N.lang).then(init, init);
+    } else {
+      init();
+    }
+  }
+
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
+  else boot();
 })();

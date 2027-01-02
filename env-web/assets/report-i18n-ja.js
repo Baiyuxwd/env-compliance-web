@@ -1377,9 +1377,7 @@ const LINE_RES = [
 ];
 
 const KANA_RE = /[\u3040-\u30ff]/;
-function translateLine(line) {
-  if (line === '') return line;
-  if (!hasCJK(line)) return line;
+function translateLineCore(line) {
   /* Already Japanese (contains hiragana/katakana): leave untouched -> idempotent. */
   if (KANA_RE.test(line)) return line;
   const exact = lookup(line);
@@ -1394,14 +1392,32 @@ function translateLine(line) {
   return fallback(line);
 }
 
+/* 行级与报告级记忆化：重复渲染 / 切换语言时同一文本只翻译一次。 */
+const LINE_CACHE = new Map();
+const LINE_CACHE_MAX = 4000;
+function translateLine(line) {
+  if (line === '') return line;
+  if (!hasCJK(line)) return line;
+  const hit = LINE_CACHE.get(line);
+  if (hit !== undefined) return hit;
+  const result = translateLineCore(line);
+  if (LINE_CACHE.size >= LINE_CACHE_MAX) LINE_CACHE.clear();
+  LINE_CACHE.set(line, result);
+  return result;
+}
+
 /* ---------------------------------------------------------------
  * Public entry point
  * ------------------------------------------------------------- */
 
 const LEGAL_HEAD_RE = /^(\d+)\. (.+?)（(.+?) ([^（）]+)）\[(code-\d+|reg-\d+|[A-Za-z0-9_-]+)\]$/;
 
+const REPORT_CACHE = new Map();
+const REPORT_CACHE_MAX = 32;
 export function translateReportToJapanese(text) {
   if (typeof text !== 'string' || text === '' || !hasCJK(text)) return text;
+  const cached = REPORT_CACHE.get(text);
+  if (cached !== undefined) return cached;
   const lines = text.split('\n');
   const out = [];
   let pendingLawId = null;
@@ -1426,7 +1442,10 @@ export function translateReportToJapanese(text) {
     }
     out.push(translateLine(line));
   }
-  return out.join('\n');
+  const translated = out.join('\n');
+  if (REPORT_CACHE.size >= REPORT_CACHE_MAX) REPORT_CACHE.clear();
+  REPORT_CACHE.set(text, translated);
+  return translated;
 }
 
 export default translateReportToJapanese;

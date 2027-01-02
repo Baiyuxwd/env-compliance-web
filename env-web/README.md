@@ -65,11 +65,11 @@ env-web/
 │  ├─ env.bundle.js      由插件纯计算模块打包成的浏览器脚本
 │  ├─ i18n.js            语言/法域检测、界面文本替换与事件
 │  ├─ i18n-en.js / i18n-ja.js  英/日界面词典
-│  ├─ i18n-dicts.js      构建生成的界面词典脚本
+│  ├─ i18n-dicts.js      构建生成的界面词典脚本（切到英/日文时按需加载）
 │  ├─ report-i18n.js     中文计算报告 → 英文（ESM 源码）
 │  ├─ report-i18n-ja.js  中文计算报告 → 日文（ESM 源码）
-│  ├─ report-i18n.global.js  构建生成的英/日文报告翻译脚本
-│  ├─ laws-ja.js         日本法域 6 条法令要点的日文版（JP_LAW_JA）
+│  ├─ report-i18n.global.js  构建生成的英/日文报告翻译脚本（按需加载）
+│  ├─ laws-ja.js         日本法域 6 条法令要点的日文版（JP_LAW_JA，日语时按需加载）
 │  └─ favicon.svg
 └─ build.mjs             重新打包脚本
 ```
@@ -96,3 +96,6 @@ node env-web/build.mjs
 - 法域提示条在非中国大陆法域显示并随语言切换为英/日文，中国大陆法域隐藏。
 - 两条流水线示例分别 **11 步全部成功** 和 **15 步全部成功**；15 个工具示例逐一运行成功。
 - 空项目校验、手动启用模块、动态增删行、AQI 自动派生、显式空气校验、标准页切换、最近记录回填均已验证。
+- 核心与前端加固后复验（Edge 无头 + CDP）：项目示例 11 步、监测示例 15 步；中/英切换后重跑；切换到 US 法域后项目示例 8 步；单工具示例运行；最近记录回填“排污许可=简化管理 / 外购电量=10000”；无 pageerror / console.error。
+- 回归：`env-compliance-cn/tests/smoke.mjs`（50 项）、`env-pipeline-cn/tests/smoke.mjs`（48 项）全通过；155 个工具/流水线用例前后快照逐字段对比，仅 1 处刻意修复的差异（`carbon_account` 自定义电力因子缺 `factorUnit` 时由静默按 kg 计算改为报错）。
+- 首屏按需加载（无头 Edge + CDP 验证）：中文界面首屏只请求 `i18n.js`、`env.bundle.js`、`app.js` 三个脚本（约 422 KB，原 ~874 KB）；切到 English 时才加载 `i18n-dicts.js` 与 `report-i18n.global.js`，切到日本語时再加载 `laws-ja.js`，切回中文即时还原；英/日文浏览器首次打开会先预载对应资源再初始化渲染；全程无 console/page 错误。

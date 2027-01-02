@@ -414,11 +414,10 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <noscript><div class="noscript">本工作台需要启用 JavaScript 才能在浏览器本地完成计算。</div></noscript>
-  <script src="assets/i18n-dicts.js"></script>
+  <!-- 首屏只载入运行时的三个脚本；界面词典（i18n-dicts.js）、报告翻译器（report-i18n.global.js）
+       与日本法令包（laws-ja.js）由 i18n.js 在切换到对应语言/首次需要时按需加载。 -->
   <script src="assets/i18n.js"></script>
-  <script src="assets/report-i18n.global.js"></script>
   <script src="assets/env.bundle.js"></script>
-  <script src="assets/laws-ja.js"></script>
   <script src="assets/app.js"></script>
 </body>
 </html>

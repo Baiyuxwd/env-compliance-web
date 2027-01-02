@@ -1106,11 +1106,18 @@ function carbonAccount(args) {
     let factor;
     let factorUnit;
     let factorSource;
-    if (raw.factor !== undefined && raw.factor !== null && raw.factor !== '') {
+    const hasCustomFactor = raw.factor !== undefined && raw.factor !== null && raw.factor !== '';
+    const customFactorUnit = raw.factorUnit === undefined || raw.factorUnit === null ? '' : String(raw.factorUnit).trim();
+    if (hasCustomFactor) {
       factor = requireNumber(raw.factor, `${label}.factor`);
-      factorUnit = raw.factorUnit === undefined || raw.factorUnit === null || String(raw.factorUnit).trim() === ''
-        ? 'kgCO2e/单位'
-        : String(raw.factorUnit).trim();
+      if (customFactorUnit !== '') {
+        factorUnit = customFactorUnit;
+      } else if (scope === 'scope2' && unit.toLowerCase() === 'kwh') {
+        // 自定义电力排放因子必须显式给出单位，否则 kg / t 口径会被静默按 kg 处理，造成 1000 倍误差。
+        throw new InputError(`${label}：自定义电力排放因子时必须同时提供 factorUnit（kgCO2/kWh 或 tCO2/kWh）`);
+      } else {
+        factorUnit = 'kgCO2e/单位';
+      }
       factorSource = raw.factorSource ? String(raw.factorSource) : '用户提供';
     } else if (scope === 'scope2' && unit.toLowerCase() === 'kwh') {
       factor = region.value;
@@ -1118,9 +1125,6 @@ function carbonAccount(args) {
       factorSource = `内置电网因子（${region.name}，${GRID_FACTORS.year}年）`;
     } else {
       throw new InputError(`${label}：非外购电力（kWh）的活动必须提供排放因子 factor 及其单位 factorUnit`);
-    }
-    if (raw.factor !== undefined && raw.factor !== null && raw.factor !== '' && scope === 'scope2' && unit.toLowerCase() === 'kwh' && raw.factorUnit === undefined) {
-      throw new InputError(`${label}：自定义电力排放因子时必须同时提供 factorUnit（kgCO2/kWh 或 tCO2/kWh）`);
     }
     const inTonnes = factorInTonnes(factorUnit);
     const emissions = inTonnes ? amount * factor : (amount * factor) / 1000;
@@ -1419,7 +1423,7 @@ function airCheck(args) {
   if (!['一级', '二级'].includes(standard)) throw new InputError('standard 仅支持：一级 或 二级');
   const phase = args.phase === undefined || args.phase === null || args.phase === '' ? '过渡阶段' : String(args.phase).trim();
   if (!Object.prototype.hasOwnProperty.call(AIR_STANDARDS, phase)) throw new InputError(`phase 仅支持：${Object.keys(AIR_STANDARDS).join('、')}（收到：${phase}）`);
-  const average = args.averagingPeriod === undefined || args.averagingPeriod === null || args.averagingPeriod === '' ? '年平均' : String(args.averagingPeriod).trim();
+  const average = args.averagingPeriod === undefined || args.averagingPeriod === null || args.averagingPeriod === '' ? '年均' : String(args.averagingPeriod).trim();
   const table = AIR_STANDARDS[phase];
   const periods = table[standard][pollutant];
   if (!periods) throw new InputError(`pollutant 仅支持：${Object.keys(table[standard]).join('、')}（收到：${pollutant}）`);
@@ -1576,6 +1580,20 @@ function noiseCheck(args) {
 /* 法规要点检索                                                         */
 /* ------------------------------------------------------------------ */
 
+/* 检索热路径：每条要点的小写索引串只构建一次；相同查询走 LRU 记忆化。 */
+const LAW_HAY = new WeakMap();
+const LAW_MEMO = new Map();
+const LAW_MEMO_MAX = 64;
+
+function lawHay(entry) {
+  let hay = LAW_HAY.get(entry);
+  if (hay === undefined) {
+    hay = `${entry.id} ${entry.title} ${entry.titleZh || ''} ${entry.topic} ${entry.topicZh || ''} ${entry.text} ${entry.textZh || ''} ${entry.article} ${entry.law} ${entry.lawZh || ''} ${entry.source}`.toLowerCase();
+    LAW_HAY.set(entry, hay);
+  }
+  return hay;
+}
+
 function legalSearch(args) {
   if (!isObj(args)) throw new InputError('参数必须为对象');
   const query = String(args.query ?? '').trim();
@@ -1588,14 +1606,19 @@ function legalSearch(args) {
   }
   const pack = LAW_PACKS[jurisdiction];
   const isCN = jurisdiction === 'CN';
-  if (isCN) {
-    if (!['all', 'code', 'carbon'].includes(source)) throw new InputError('source 仅支持：all、code、carbon');
-  } else {
-    if (!['all', 'code', 'carbon'].includes(source)) throw new InputError('source 仅支持：all、code、carbon');
-    if (source !== 'all') throw new InputError('source=code / carbon 仅适用于中国大陆法规库；其他法域请使用 source=all（或不传）');
-  }
+  if (!['all', 'code', 'carbon'].includes(source)) throw new InputError('source 仅支持：all、code、carbon');
+  if (!isCN && source !== 'all') throw new InputError('source=code / carbon 仅适用于中国大陆法规库；其他法域请使用 source=all（或不传）');
   const limit = args.limit === undefined || args.limit === null || args.limit === '' ? 6 : Number(args.limit);
   if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new InputError('limit 必须为 1–20 的整数');
+
+  const memoKey = `${jurisdiction}\u0000${source}\u0000${limit}\u0000${query}`;
+  const cached = LAW_MEMO.get(memoKey);
+  if (cached !== undefined) {
+    // 刷新 LRU 顺序；返回浅拷贝，避免调用方修改污染缓存。
+    LAW_MEMO.delete(memoKey);
+    LAW_MEMO.set(memoKey, cached);
+    return { ...cached, results: cached.results.map((r) => ({ ...r })) };
+  }
 
   const pool = isCN
     ? pack.entries.filter((e) => source === 'all' || (source === 'code' ? e.source === 'code' : e.source === 'carbon'))
@@ -1607,19 +1630,22 @@ function legalSearch(args) {
     for (let i = 0; i < t.length - 1; i += 1) bigrams.push(t.slice(i, i + 2));
   }
   const scored = [];
-  pool.forEach((entry, idx) => {
-    const hay = `${entry.id} ${entry.title} ${entry.titleZh || ''} ${entry.topic} ${entry.topicZh || ''} ${entry.text} ${entry.textZh || ''} ${entry.article} ${entry.law} ${entry.lawZh || ''} ${entry.source}`.toLowerCase();
+  for (let idx = 0; idx < pool.length; idx += 1) {
+    const entry = pool[idx];
+    const hay = lawHay(entry);
     let score = 0;
-    for (const t of tokens) {
-      if (hay.includes(t)) score += Math.max(2, Math.min(t.length, 8));
+    for (let t = 0; t < tokens.length; t += 1) {
+      const token = tokens[t];
+      if (hay.includes(token)) score += Math.max(2, Math.min(token.length, 8));
     }
     if (score === 0) {
-      for (const bg of bigrams) {
+      for (let b = 0; b < bigrams.length; b += 1) {
+        const bg = bigrams[b];
         if (bg.length === 2 && hay.includes(bg)) score += 1;
       }
     }
     if (score > 0) scored.push({ entry, score, idx });
-  });
+  }
   scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
   const results = scored.slice(0, limit).map(({ entry, score }) => ({
     id: entry.id,
@@ -1642,7 +1668,7 @@ function legalSearch(args) {
     ...(isCN ? { info: s.id === 'code' ? `${CODE_INFO.adopted}通过，${CODE_INFO.effective}施行` : undefined } : {}),
     url: s.url,
   }));
-  return {
+  const result = {
     ok: true,
     query, source, totalMatched: scored.length,
     returned: results.length,
@@ -1667,6 +1693,9 @@ function legalSearch(args) {
     disclaimer: isCN ? pack.disclaimerZh : pack.disclaimer,
     disclaimerZh: pack.disclaimerZh,
   };
+  if (LAW_MEMO.size >= LAW_MEMO_MAX) LAW_MEMO.delete(LAW_MEMO.keys().next().value);
+  LAW_MEMO.set(memoKey, result);
+  return { ...result, results: result.results.map((r) => ({ ...r })) };
 }
 
 // ===========================================================================
@@ -1886,44 +1915,71 @@ function groundwaterCheck(args) {
   };
 }
 
+/* 危废关键词/代码检索热路径：小写字段与危险特性名称按条目预计算一次。 */
+const HW_INDEX = new WeakMap();
+const HW_MEMO = new Map();
+const HW_MEMO_MAX = 64;
+
+function hwEntry(entry) {
+  let cached = HW_INDEX.get(entry);
+  if (cached === undefined) {
+    cached = {
+      code: entry.code.toLowerCase(),
+      alias: entry.aliases.toLowerCase(),
+      cat: entry.category.toLowerCase(),
+      desc: entry.description.toLowerCase(),
+      decorated: {
+        ...entry,
+        hazardNames: entry.hazards.split('/').map((h) => `${h}（${HAZARDOUS_WASTE_META.legend[h] || '未标注'}）`),
+      },
+    };
+    HW_INDEX.set(entry, cached);
+  }
+  return cached;
+}
+
 function hazardousWasteLookup(args) {
   if (!isObj(args)) throw new InputError('参数必须为对象');
   let code = args.code === undefined || args.code === null ? '' : String(args.code).trim();
   const query = args.query === undefined || args.query === null ? '' : String(args.query).trim();
   if (!code && !query) throw new InputError('请提供 code（危险废物代码）或 query（关键词），至少一个。');
   code = code.replace(/\s+/g, '');
-  const decorate = (e) => ({
-    ...e,
-    hazardNames: e.hazards.split('/').map((h) => `${h}（${HAZARDOUS_WASTE_META.legend[h] || '未标注'}）`),
-  });
+
+  const memoKey = `${code}\u0000${query}`;
+  const cached = HW_MEMO.get(memoKey);
+  if (cached !== undefined) {
+    HW_MEMO.delete(memoKey);
+    HW_MEMO.set(memoKey, cached);
+    return { ...cached, matches: cached.matches.map((m) => ({ ...m, hazardNames: m.hazardNames.slice() })) };
+  }
+
   let matches = [];
   let matchedBy = null;
   if (code) {
-    const hit = HAZARDOUS_WASTE.find((e) => e.code.toUpperCase() === code.toUpperCase());
-    if (hit) { matches = [decorate(hit)]; matchedBy = 'code'; }
+    const wanted = code.toLowerCase();
+    const hit = HAZARDOUS_WASTE.find((e) => e.code.toLowerCase() === wanted);
+    if (hit) { matches = [hwEntry(hit).decorated]; matchedBy = 'code'; }
   }
   if (matches.length === 0) {
     const q = (query || code).toLowerCase();
     const tokens = q.split(/[\s,，。；;、/]+/).filter(Boolean);
     const scored = [];
-    HAZARDOUS_WASTE.forEach((e, idx) => {
-      const hayCode = e.code.toLowerCase();
-      const hayAlias = e.aliases.toLowerCase();
-      const hayCat = e.category.toLowerCase();
-      const hayDesc = e.description.toLowerCase();
+    for (let idx = 0; idx < HAZARDOUS_WASTE.length; idx += 1) {
+      const item = hwEntry(HAZARDOUS_WASTE[idx]);
       let score = 0;
-      for (const t of tokens) {
-        if (hayCode === t) score += 100;
-        else if (hayCode.includes(t)) score += 15;
-        if (hayAlias.includes(t)) score += 10;
-        if (hayCat.includes(t)) score += 5;
-        if (hayDesc.includes(t)) score += 3;
+      for (let t = 0; t < tokens.length; t += 1) {
+        const token = tokens[t];
+        if (item.code === token) score += 100;
+        else if (item.code.includes(token)) score += 15;
+        if (item.alias.includes(token)) score += 10;
+        if (item.cat.includes(token)) score += 5;
+        if (item.desc.includes(token)) score += 3;
       }
-      if (score > 0) scored.push({ e, score, idx });
-    });
+      if (score > 0) scored.push({ item, score, idx });
+    }
     scored.sort((a, b) => b.score - a.score || a.idx - b.idx);
     if (scored.length > 0) {
-      matches = scored.slice(0, 10).map((x) => decorate(x.e));
+      matches = scored.slice(0, 10).map((x) => x.item.decorated);
       matchedBy = 'query';
     }
   }
@@ -1931,7 +1987,7 @@ function hazardousWasteLookup(args) {
   if (code && matchedBy !== 'code') notes.push(`未在要点库中找到代码 ${code}。本库仅摘录常见条目；请核对《国家危险废物名录（2025年版）》完整文本，检索不到不能作为“不属于危险废物”的依据。`);
   if (matches.length === 0) notes.push('未命中。可换用更短关键词（如“废机油”“漆渣”“废活性炭”“废铅蓄电池”），或直接查阅《国家危险废物名录（2025年版）》；检索不到不等于不属于危险废物。');
   else notes.push('结果为关键词/代码初筛，最终危险废物类别、代码及是否适用豁免管理，须结合产生行业、具体工艺、物质特性和名录原文确认。');
-  return {
+  const result = {
     ok: true, standard: HAZARDOUS_WASTE_META.standard, effective: HAZARDOUS_WASTE_META.effective,
     queriedCode: code || null, query: query || null, matchedBy,
     total: matches.length, matches,
@@ -1939,6 +1995,9 @@ function hazardousWasteLookup(args) {
     note: `${HAZARDOUS_WASTE_META.note} ${notes.join(' ')}`,
     disclaimer: DISCLAIMER,
   };
+  if (HW_MEMO.size >= HW_MEMO_MAX) HW_MEMO.delete(HW_MEMO.keys().next().value);
+  HW_MEMO.set(memoKey, result);
+  return result;
 }
 
 return { InputError, carbonAccount, carbonMarketCompliance, eiaChecklist, permitChecklist, wasteChecklist, emergencyChecklist, airCheck, waterCheck, wastewaterCheck, noiseCheck, legalSearch, aqiCheck, indoorAirCheck, groundwaterCheck, hazardousWasteLookup };
@@ -2871,6 +2930,49 @@ function hazardLookupSpecs(args) {
 const PROJECT_WORKFLOW = WORKFLOW_REQUIREMENTS[0];
 const MONITORING_WORKFLOW = WORKFLOW_REQUIREMENTS[1];
 
+/* 碳管理步骤：碳核算与碳市场履约在两个流水线中行为一致，统一在此编排。 */
+async function runCarbonSteps(ctx, exec, steps, args) {
+  const cArgs = carbonArgs(args.carbon);
+  if (cArgs) {
+    await runToolStep(ctx, exec, steps, {
+      id: 'carbon-account',
+      label: '温室气体排放初步核算',
+      tool: 'carbon_account',
+      group: '碳管理',
+      args: cArgs,
+    });
+  }
+  const mArgs = carbonMarketArgs(args.carbonMarket);
+  if (!mArgs) return;
+  const emissionsGiven = mArgs.verifiedEmissions !== undefined;
+  const allowanceGiven = mArgs.allowance !== undefined;
+  if (emissionsGiven !== allowanceGiven) {
+    addFailed(steps, {
+      id: 'carbon-market',
+      label: '碳排放权交易履约初步评估',
+      tool: 'carbon_market_compliance',
+      group: '碳管理',
+      args: mArgs,
+      error: 'verifiedEmissions 与 allowance 必须同时提供或同时省略，当前仅提供了一个。',
+    });
+    return;
+  }
+  await runToolStep(ctx, exec, steps, {
+    id: 'carbon-market',
+    label: '碳排放权交易履约初步评估',
+    tool: 'carbon_market_compliance',
+    group: '碳管理',
+    args: mArgs,
+  });
+}
+
+/** 逐项调用同一工具：items 中的每一项生成一个步骤，缺失字段按空对象处理，交由工具返回明确的校验错误。 */
+async function runEach(ctx, exec, steps, items, build) {
+  for (const [index, raw] of (items ?? []).entries()) {
+    await runToolStep(ctx, exec, steps, build(raw ?? {}, index));
+  }
+}
+
 async function runProject(ctx, args, exec) {
   const steps = [];
   const notes = [];
@@ -2918,7 +3020,7 @@ async function runProject(ctx, args, exec) {
     });
     if (step.status === 'ok' && typeof step.value?.total === 'number') hazardMatches += step.value.total;
   }
-  const explicit = args.hazardousWaste ?? {};
+  const explicit = args.hazardousWaste && typeof args.hazardousWaste === 'object' ? args.hazardousWaste : {};
   const generator = explicit.generator !== undefined ? explicit.generator : (hazardMatches > 0 ? true : undefined);
   if (generator !== undefined || explicit.operator !== undefined) {
     await runToolStep(ctx, exec, steps, {
@@ -2955,39 +3057,7 @@ async function runProject(ctx, args, exec) {
     args: { riskLevel: args.riskLevel ?? '一般' },
   });
 
-  const cArgs = carbonArgs(args.carbon);
-  if (cArgs) {
-    await runToolStep(ctx, exec, steps, {
-      id: 'carbon-account',
-      label: '温室气体排放初步核算',
-      tool: 'carbon_account',
-      group: '碳管理',
-      args: cArgs,
-    });
-  }
-  const mArgs = carbonMarketArgs(args.carbonMarket);
-  if (mArgs) {
-    const emissionsGiven = mArgs.verifiedEmissions !== undefined;
-    const allowanceGiven = mArgs.allowance !== undefined;
-    if (emissionsGiven !== allowanceGiven) {
-      addFailed(steps, {
-        id: 'carbon-market',
-        label: '碳排放权交易履约初步评估',
-        tool: 'carbon_market_compliance',
-        group: '碳管理',
-        args: mArgs,
-        error: 'verifiedEmissions 与 allowance 必须同时提供或同时省略，当前仅提供了一个。',
-      });
-    } else {
-      await runToolStep(ctx, exec, steps, {
-        id: 'carbon-market',
-        label: '碳排放权交易履约初步评估',
-        tool: 'carbon_market_compliance',
-        group: '碳管理',
-        args: mArgs,
-      });
-    }
-  }
+  await runCarbonSteps(ctx, exec, steps, args);
 
   for (const [index, query] of (args.lawQueries ?? []).entries()) {
     const lawJurisdiction = args.lawJurisdiction ?? 'CN';
@@ -3004,84 +3074,47 @@ async function runProject(ctx, args, exec) {
   return finish(PROJECT_WORKFLOW, steps, notes);
 }
 
-function addHazardLookups(ctx, exec, steps, args, group) {
-  return (async () => {
-    for (const lookup of hazardLookupSpecs(args)) {
-      await runToolStep(ctx, exec, steps, {
-        id: lookup.id,
-        label: lookup.label,
-        tool: 'hazardous_waste_lookup',
-        group,
-        args: lookup.args,
-      });
-    }
-  })();
+async function addHazardLookups(ctx, exec, steps, args, group) {
+  for (const lookup of hazardLookupSpecs(args)) {
+    await runToolStep(ctx, exec, steps, {
+      id: lookup.id,
+      label: lookup.label,
+      tool: 'hazardous_waste_lookup',
+      group,
+      args: lookup.args,
+    });
+  }
 }
 
 async function runMonitoring(ctx, args, exec) {
   const steps = [];
   const notes = [];
 
-  const cArgs = carbonArgs(args.carbon);
-  if (cArgs) {
-    await runToolStep(ctx, exec, steps, {
-      id: 'carbon-account',
-      label: '温室气体排放初步核算',
-      tool: 'carbon_account',
-      group: '碳管理',
-      args: cArgs,
-    });
-  }
-  const mArgs = carbonMarketArgs(args.carbonMarket);
-  if (mArgs) {
-    const emissionsGiven = mArgs.verifiedEmissions !== undefined;
-    const allowanceGiven = mArgs.allowance !== undefined;
-    if (emissionsGiven !== allowanceGiven) {
-      addFailed(steps, {
-        id: 'carbon-market',
-        label: '碳排放权交易履约初步评估',
-        tool: 'carbon_market_compliance',
-        group: '碳管理',
-        args: mArgs,
-        error: 'verifiedEmissions 与 allowance 必须同时提供或同时省略，当前仅提供了一个。',
-      });
-    } else {
-      await runToolStep(ctx, exec, steps, {
-        id: 'carbon-market',
-        label: '碳排放权交易履约初步评估',
-        tool: 'carbon_market_compliance',
-        group: '碳管理',
-        args: mArgs,
-      });
-    }
-  }
+  await runCarbonSteps(ctx, exec, steps, args);
 
   ensureArray('wastewater', args.wastewater, 80);
-  for (const [index, item] of (args.wastewater ?? []).entries()) {
-    await runToolStep(ctx, exec, steps, {
-      id: `wastewater-${index + 1}`,
-      label: `污水排放判定：${item.pollutant}（${item.grade ?? '一级'}）`,
-      tool: 'wastewater_discharge_check',
-      group: '排放口与厂界',
-      args: compact({ pollutant: item.pollutant, value: item.value, grade: item.grade }),
-    });
-  }
+  await runEach(ctx, exec, steps, args.wastewater, (item, index) => ({
+    id: `wastewater-${index + 1}`,
+    label: `污水排放判定：${item.pollutant}（${item.grade ?? '一级'}）`,
+    tool: 'wastewater_discharge_check',
+    group: '排放口与厂界',
+    args: compact({ pollutant: item.pollutant, value: item.value, grade: item.grade }),
+  }));
 
   ensureArray('noise', args.noise, 80);
-  for (const [index, item] of (args.noise ?? []).entries()) {
-    await runToolStep(ctx, exec, steps, {
-      id: `noise-${index + 1}`,
-      label: `厂界噪声判定：${item.period ?? 'day'}（${item.areaClass ?? '1'}类）`,
-      tool: 'noise_emission_check',
-      group: '排放口与厂界',
-      args: compact({ value: item.value, areaClass: item.areaClass, period: item.period }),
-    });
-  }
+  await runEach(ctx, exec, steps, args.noise, (item, index) => ({
+    id: `noise-${index + 1}`,
+    label: `厂界噪声判定：${item.period ?? 'day'}（${item.areaClass ?? '1'}类）`,
+    tool: 'noise_emission_check',
+    group: '排放口与厂界',
+    args: compact({ value: item.value, areaClass: item.areaClass, period: item.period }),
+  }));
 
   ensureArray('air', args.air, 80);
   const explicitAir = Array.isArray(args.air) && args.air.length > 0;
   if (explicitAir) {
-    for (const [index, item] of args.air.entries()) {
+    for (const [index, raw] of args.air.entries()) {
+      const item = raw ?? {};
       await runToolStep(ctx, exec, steps, {
         id: `air-explicit-${index + 1}`,
         label: `环境空气达标判定：${item.pollutant}${item.averagingPeriod ? `（${item.averagingPeriod}）` : ''}`,
@@ -3163,26 +3196,22 @@ async function runMonitoring(ctx, args, exec) {
   }
 
   ensureArray('surfaceWater', args.surfaceWater, 80);
-  for (const [index, item] of (args.surfaceWater ?? []).entries()) {
-    await runToolStep(ctx, exec, steps, {
-      id: `surface-water-${index + 1}`,
-      label: `地表水质量判定：${item.indicator}（目标 ${item.standardClass ?? 'III'}类）`,
-      tool: 'surface_water_quality_check',
-      group: '水环境质量',
-      args: compact({ indicator: item.indicator, value: item.value, standardClass: item.standardClass }),
-    });
-  }
+  await runEach(ctx, exec, steps, args.surfaceWater, (item, index) => ({
+    id: `surface-water-${index + 1}`,
+    label: `地表水质量判定：${item.indicator}（目标 ${item.standardClass ?? 'III'}类）`,
+    tool: 'surface_water_quality_check',
+    group: '水环境质量',
+    args: compact({ indicator: item.indicator, value: item.value, standardClass: item.standardClass }),
+  }));
 
   ensureArray('groundwater', args.groundwater, 80);
-  for (const [index, item] of (args.groundwater ?? []).entries()) {
-    await runToolStep(ctx, exec, steps, {
-      id: `groundwater-${index + 1}`,
-      label: `地下水质量单指标分类：${item.indicator}`,
-      tool: 'groundwater_quality_check',
-      group: '水环境质量',
-      args: compact({ indicator: item.indicator, value: item.value, targetClass: item.targetClass }),
-    });
-  }
+  await runEach(ctx, exec, steps, args.groundwater, (item, index) => ({
+    id: `groundwater-${index + 1}`,
+    label: `地下水质量单指标分类：${item.indicator}`,
+    tool: 'groundwater_quality_check',
+    group: '水环境质量',
+    args: compact({ indicator: item.indicator, value: item.value, targetClass: item.targetClass }),
+  }));
 
   if (args.indoor && Object.keys(args.indoor).length > 0) {
     await runToolStep(ctx, exec, steps, {

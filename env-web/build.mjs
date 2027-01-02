@@ -65,7 +65,7 @@ const output = [
 const outFile = path.join(here, 'assets', 'env.bundle.js');
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
 fs.writeFileSync(outFile, output, 'utf8');
-console.log(`[build] ${path.relative(root, outFile)}  ${(output.length / 1024).toFixed(1)} KiB`);
+console.log(`[build] ${path.relative(root, outFile)}  ${(Buffer.byteLength(output, 'utf8') / 1024).toFixed(1)} KiB`);
 
 /* ---------- i18n dictionaries: ESM -> classic script globals ---------- */
 function dictLiteral(relFile, exportName) {
@@ -89,7 +89,7 @@ const dicts = [
 ].join('\n');
 const dictFile = path.join(here, 'assets', 'i18n-dicts.js');
 fs.writeFileSync(dictFile, dicts, 'utf8');
-console.log(`[build] ${path.relative(root, dictFile)}  ${(dicts.length / 1024).toFixed(1)} KiB`);
+console.log(`[build] ${path.relative(root, dictFile)}  ${(Buffer.byteLength(dicts, 'utf8') / 1024).toFixed(1)} KiB`);
 
 /* ---------- report translator: ESM -> classic script global ---------- */
 let reportSrc = read('env-web/assets/report-i18n.js');
@@ -119,4 +119,4 @@ const reportGlobal = [
 ].join('\n');
 const reportFile = path.join(here, 'assets', 'report-i18n.global.js');
 fs.writeFileSync(reportFile, reportGlobal, 'utf8');
-console.log(`[build] ${path.relative(root, reportFile)}  ${(reportGlobal.length / 1024).toFixed(1)} KiB`);
+console.log(`[build] ${path.relative(root, reportFile)}  ${(Buffer.byteLength(reportGlobal, 'utf8') / 1024).toFixed(1)} KiB`);

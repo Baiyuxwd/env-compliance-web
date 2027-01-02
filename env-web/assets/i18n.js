@@ -53,6 +53,9 @@
   var jurisdiction = 'CN';
   var manualJurisdiction = false;
   var observer = null;
+  var translatedOnce = false; // 是否曾把界面渲染成非源语言（中文）；否则源语言下无需遍历 DOM
+  var translateCaches = {};   // lang -> Map(trimmed source -> translated)
+  var OBSERVE_OPTS = { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['placeholder', 'aria-label', 'title', 'alt'] };
 
   function dict(language) {
     var all = global.EnvDicts || {};
@@ -160,18 +163,29 @@
       jurisdiction = detectJurisdiction();
       manualJurisdiction = false;
     }
+    translatedOnce = lang !== 'zh';
   }
 
   function t(key, language) {
     var target = language || lang;
     if (target === 'zh') return key;
+    if (!global.EnvDicts || !global.EnvDicts[target]) return key; // 词典按需加载中：先返回原文，不写缓存
+    var cache = translateCaches[target] || (translateCaches[target] = new Map());
+    var hit = cache.get(key);
+    if (hit !== undefined) return hit;
     var d = dict(target);
-    if (Object.prototype.hasOwnProperty.call(d, key)) return d[key];
-    var patterns = PATTERNS[target] || [];
-    for (var i = 0; i < patterns.length; i += 1) {
-      if (patterns[i][0].test(key)) return key.replace(patterns[i][0], patterns[i][1]);
+    var out;
+    if (Object.prototype.hasOwnProperty.call(d, key)) out = d[key];
+    else {
+      out = key;
+      var patterns = PATTERNS[target] || [];
+      for (var i = 0; i < patterns.length; i += 1) {
+        if (patterns[i][0].test(key)) { out = key.replace(patterns[i][0], patterns[i][1]); break; }
+      }
     }
-    return key;
+    if (cache.size >= 6000) cache.clear();
+    cache.set(key, out);
+    return out;
   }
 
   function uiString(key) {
@@ -204,8 +218,9 @@
 
   function localizeTextNode(node) {
     if (!node || node.nodeType !== 3) return;
+    if (lang === 'zh' && !translatedOnce) return;
     var parent = node.parentNode;
-    if (parent && parent.nodeType === 1 && SKIP_TAGS[parent.tagName]) return;
+    if (parent && parent.nodeType === 1 && (SKIP_TAGS[parent.tagName] || parent.hasAttribute('data-i18n-skip'))) return;
     var current = node.nodeValue;
     var raw;
     if (textApplied && textApplied.get(node) === current && textSource && textSource.has(node)) {
@@ -225,6 +240,8 @@
 
   function localizeElementAttrs(el) {
     if (!el || el.nodeType !== 1) return;
+    if (lang === 'zh' && !translatedOnce) return;
+    if (el.hasAttribute('data-i18n-skip')) return;
     var originals = attrSource && attrSource.get(el);
     for (var i = 0; i < ATTRS.length; i += 1) {
       var name = ATTRS[i];
@@ -250,15 +267,16 @@
 
   function localizeRoot(root) {
     if (!root) return;
+    if (lang === 'zh' && !translatedOnce) return;
     if (root.nodeType === 3) { localizeTextNode(root); return; }
     if (root.nodeType !== 1 && root.nodeType !== 9 && root.nodeType !== 11) return;
     if (root.nodeType === 1) {
+      if (root.hasAttribute('data-i18n-skip') || SKIP_TAGS[root.tagName]) return;
       localizeElementAttrs(root);
-      if (SKIP_TAGS[root.tagName]) return;
     }
     var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
       acceptNode: function (node) {
-        if (node.nodeType === 1 && SKIP_TAGS[node.tagName]) return NodeFilter.FILTER_REJECT;
+        if (node.nodeType === 1 && (SKIP_TAGS[node.tagName] || node.hasAttribute('data-i18n-skip'))) return NodeFilter.FILTER_REJECT;
         return NodeFilter.FILTER_ACCEPT;
       },
     });
@@ -279,16 +297,67 @@
     } catch (e) { /* ignore */ }
   }
 
+  /* ---------------- language assets: loaded on demand ---------------- */
+
+  var PACK_SRC = {
+    dicts: 'assets/i18n-dicts.js',
+    jaLaws: 'assets/laws-ja.js',
+    report: 'assets/report-i18n.global.js',
+  };
+  var packRequests = {};
+
+  function loadScriptOnce(src) {
+    if (packRequests[src]) return packRequests[src];
+    if (typeof document === 'undefined') return Promise.resolve();
+    packRequests[src] = new Promise(function (resolve, reject) {
+      var s = document.createElement('script');
+      s.src = src;
+      s.async = true;
+      s.onload = function () { resolve(); };
+      s.onerror = function () { packRequests[src] = null; reject(new Error('failed to load ' + src)); };
+      (document.head || document.documentElement).appendChild(s);
+    });
+    return packRequests[src];
+  }
+
+  function packReady(name) {
+    if (name === 'dicts') return !!global.EnvDicts;
+    if (name === 'jaLaws') return !!global.JP_LAW_JA;
+    if (name === 'report') return !!global.ReportI18n;
+    return true;
+  }
+
+  /** 按需加载语言资源；加载失败只影响该语言的翻译显示，不阻塞界面。 */
+  function ensurePack(name) {
+    if (packReady(name)) return Promise.resolve();
+    var src = PACK_SRC[name];
+    if (!src) return Promise.resolve();
+    return loadScriptOnce(src).catch(function () { /* keep original text */ });
+  }
+
+  /** 非中文界面需要的资源：界面词典 + 报告翻译器；日语再加日本法令包。 */
+  function ensureLanguagePack(language) {
+    if (!language || language === 'zh') return Promise.resolve();
+    var tasks = [ensurePack('dicts'), ensurePack('report')];
+    if (language === 'ja') tasks.push(ensurePack('jaLaws'));
+    return Promise.all(tasks);
+  }
+
   function applyLanguage(next) {
-    if (SUPPORTED.indexOf(next) < 0) return;
+    if (SUPPORTED.indexOf(next) < 0) return Promise.resolve();
     lang = next;
+    if (lang !== 'zh') translatedOnce = true;
     save();
-    try { document.documentElement.setAttribute('lang', HTML_LANG[lang] || 'zh-CN'); } catch (e) { /* ignore */ }
-    var html = document.documentElement;
-    localizeMeta();
-    localizeRoot(html);
-    syncControls();
-    emit('env:languagechange', { lang: lang });
+    return ensureLanguagePack(lang).then(function () {
+      if (observer) observer.disconnect();
+      try { document.documentElement.setAttribute('lang', HTML_LANG[lang] || 'zh-CN'); } catch (e) { /* ignore */ }
+      var html = document.documentElement;
+      localizeMeta();
+      localizeRoot(html);
+      syncControls();
+      if (observer) observer.observe(document.documentElement, OBSERVE_OPTS);
+      emit('env:languagechange', { lang: lang });
+    });
   }
 
   function applyJurisdiction(code, manual) {
@@ -333,23 +402,49 @@
     } catch (e) { /* ignore */ }
   }
 
-  function startObserver() {
-    if (observer || typeof MutationObserver !== 'function') return;
-    observer = new MutationObserver(function (mutations) {
-      for (var i = 0; i < mutations.length; i += 1) {
-        var m = mutations[i];
-        if (m.type === 'characterData') localizeTextNode(m.target);
-        else if (m.type === 'attributes') localizeElementAttrs(m.target);
-        else if (m.type === 'childList') {
-          for (var j = 0; j < m.addedNodes.length; j += 1) {
-            var node = m.addedNodes[j];
-            if (node.nodeType === 3) localizeTextNode(node);
-            else if (node.nodeType === 1) localizeRoot(node);
+  var pendingMutations = null;
+  function flushMutations() {
+    var list = pendingMutations;
+    pendingMutations = null;
+    if (!list) return;
+    if (lang === 'zh' && !translatedOnce) return;
+    for (var i = 0; i < list.length; i += 1) {
+      var m = list[i];
+      if (!m.target || !m.target.isConnected) continue;
+      if (m.type === 'characterData') {
+        if (textApplied && textApplied.get(m.target) === m.target.nodeValue) continue;
+        localizeTextNode(m.target);
+      } else if (m.type === 'attributes') {
+        var applied = attrApplied && attrApplied.get(m.target);
+        if (applied && applied[m.attributeName] === m.target.getAttribute(m.attributeName)) continue;
+        localizeElementAttrs(m.target);
+      } else if (m.type === 'childList') {
+        for (var j = 0; j < m.addedNodes.length; j += 1) {
+          var node = m.addedNodes[j];
+          if (node.nodeType === 3) localizeTextNode(node);
+          else if (node.nodeType === 1) {
+            if (node.isConnected === false) continue;
+            if (node.hasAttribute('data-i18n-skip') || SKIP_TAGS[node.tagName]) continue;
+            if (node.parentElement && node.parentElement.closest('[data-i18n-skip]')) continue;
+            localizeRoot(node);
           }
         }
       }
+    }
+  }
+
+  function startObserver() {
+    if (observer || typeof MutationObserver !== 'function') return;
+    if (lang !== 'zh') translatedOnce = true;
+    observer = new MutationObserver(function (mutations) {
+      if (lang === 'zh' && !translatedOnce) return;
+      if (!pendingMutations) {
+        pendingMutations = [];
+        Promise.resolve().then(flushMutations);
+      }
+      for (var i = 0; i < mutations.length; i += 1) pendingMutations.push(mutations[i]);
     });
-    observer.observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ATTRS });
+    observer.observe(document.documentElement, OBSERVE_OPTS);
   }
 
   initSettings();
@@ -371,6 +466,7 @@
     t: t,
     uiString: uiString,
     applyLanguage: applyLanguage,
+    ensureLanguagePack: ensureLanguagePack,
     applyJurisdiction: applyJurisdiction,
     localizeRoot: localizeRoot,
     startObserver: startObserver,
