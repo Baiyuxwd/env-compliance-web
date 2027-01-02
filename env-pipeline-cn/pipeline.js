@@ -476,18 +476,7 @@ async function runProject(ctx, args, exec) {
     });
   }
 
-  let hazardMatches = 0;
-  const lookups = hazardLookupSpecs(args);
-  for (const lookup of lookups) {
-    const step = await runToolStep(ctx, exec, steps, {
-      id: lookup.id,
-      label: lookup.label,
-      tool: 'hazardous_waste_lookup',
-      group: '固废与危废',
-      args: lookup.args,
-    });
-    if (step.status === 'ok' && typeof step.value?.total === 'number') hazardMatches += step.value.total;
-  }
+  const { requested: hazardQueryCount, matched: hazardMatches } = await runHazardLookups(ctx, exec, steps, args, '固废与危废');
   const explicit = args.hazardousWaste && typeof args.hazardousWaste === 'object' ? args.hazardousWaste : {};
   const generator = explicit.generator !== undefined ? explicit.generator : (hazardMatches > 0 ? true : undefined);
   if (generator !== undefined || explicit.operator !== undefined) {
@@ -513,7 +502,7 @@ async function runProject(ctx, args, exec) {
       reason: '未提供危废产生/经营单位信息，且危废查询未匹配到常见条目，无法判定是否适用危废管理清单。',
     });
   }
-  if (lookups.length > 0 && hazardMatches === 0) {
+  if (hazardQueryCount > 0 && hazardMatches === 0) {
     notes.push('危险废物查询未匹配到摘录库条目；检索不到不等于不产生危险废物，请核对名录原文并据实设置 hazardousWaste.generator。');
   }
 
@@ -542,16 +531,15 @@ async function runProject(ctx, args, exec) {
   return finish(PROJECT_WORKFLOW, steps, notes);
 }
 
-async function addHazardLookups(ctx, exec, steps, args, group) {
-  for (const lookup of hazardLookupSpecs(args)) {
-    await runToolStep(ctx, exec, steps, {
-      id: lookup.id,
-      label: lookup.label,
-      tool: 'hazardous_waste_lookup',
-      group,
-      args: lookup.args,
-    });
+/** 依次执行危废代码/关键词查询，返回查询条数与命中总数（项目流水线用命中数决定固废清单的产生单位标志）。 */
+async function runHazardLookups(ctx, exec, steps, args, group) {
+  const lookups = hazardLookupSpecs(args);
+  let matched = 0;
+  for (const lookup of lookups) {
+    const step = await runToolStep(ctx, exec, steps, { id: lookup.id, label: lookup.label, tool: 'hazardous_waste_lookup', group, args: lookup.args });
+    if (step.status === 'ok' && typeof step.value?.total === 'number') matched += step.value.total;
   }
+  return { requested: lookups.length, matched };
 }
 
 async function runMonitoring(ctx, args, exec) {
@@ -691,7 +679,7 @@ async function runMonitoring(ctx, args, exec) {
     });
   }
 
-  await addHazardLookups(ctx, exec, steps, args, '固废与危废');
+  await runHazardLookups(ctx, exec, steps, args, '固废与危废');
 
   if (steps.length === 0) {
     throw new Error('未提供任何可执行的监测、碳核算或危废输入。请至少提供 aqi、air、wastewater、noise、surfaceWater、groundwater、indoor、carbon、carbonMarket、wasteCodes 或 wasteQueries 之一。');

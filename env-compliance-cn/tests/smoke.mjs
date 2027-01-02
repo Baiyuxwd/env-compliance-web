@@ -211,6 +211,40 @@ await expectError('indoor_air_check', { season: '春季', temperature: 20 }, /se
 await expectError('groundwater_quality_check', { indicator: '不存在指标', value: 1 }, /indicator/);
 await expectError('hazardous_waste_lookup', {}, /至少一个/);
 
+// Boundary equality: value == limit is compliant (no exceedance, zero margin).
+await check('air_quality_check', { pollutant: 'PM2.5', value: 60, standard: '二级', averagingPeriod: '24小时' }, (v) => {
+  assert.equal(v.limitValue, 60);
+  assert.equal(v.exceeded, false);
+  assert.equal(v.margin, 0);
+});
+await check('wastewater_discharge_check', { pollutant: 'COD', value: 100, grade: '一级' }, (v) => {
+  assert.equal(v.exceeded, false);
+  assert.equal(v.exceedancePercent, 0);
+});
+await check('noise_emission_check', { areaClass: '2', period: 'night', value: 50 }, (v) => {
+  assert.equal(v.exceeded, false);
+  assert.equal(v.excessDb, 0);
+});
+
+// Numeric hardening: huge finite values must be rejected instead of overflowing into Infinity.
+await expectError('indoor_air_check', { temperature: 1e308 }, /可计算范围/);
+await expectError('indoor_air_check', { temperature: '1e308' }, /可计算范围/);
+await expectError('indoor_air_check', { formaldehyde: Number.MAX_VALUE }, /可计算范围/);
+await expectError('carbon_account', { electricityKwh: 1e308 }, /可计算范围/);
+await expectError('carbon_account', { activities: [{ scope: 'scope1', amount: 1e308, factor: 2 }] }, /可计算范围/);
+await expectError('carbon_account', { electricityKwh: 1000, revenue: 1e-310 }, /排放强度|过小/);
+await expectError('air_quality_check', { pollutant: 'PM2.5', value: '0x10', standard: '二级', averagingPeriod: '24小时' }, /有限数字/);
+await expectError('air_quality_check', { pollutant: 'PM2.5', value: '', standard: '二级', averagingPeriod: '24小时' }, /有限数字/);
+await expectError('air_quality_index', { so2: 'Infinity', no2: 20, co: 0.5, o3: 80, pm10: 30, pm25: 35 }, /有限数字/);
+
+// Type hardening: object / boolean sneaking into string and integer fields.
+await expectError('env_law_search', { query: {} }, /必须为字符串/);
+await expectError('env_law_search', { query: 123 }, /必须为字符串/);
+await expectError('env_law_search', { query: '环评', limit: true }, /limit/);
+await expectError('hazardous_waste_lookup', { query: {} }, /必须为字符串/);
+await expectError('hazardous_waste_lookup', { code: 90021408 }, /必须为字符串/);
+await check('env_law_search', { query: '未批先建', limit: '2' }, (v) => assert.ok(v.results.length <= 2));
+
 // Check tool metadata
 for (const tool of tools) {
   assert.equal(tool.host, 'independent');

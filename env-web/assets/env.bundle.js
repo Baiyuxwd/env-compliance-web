@@ -1026,10 +1026,21 @@ const round = (v, d = 3) => {
   return Math.round((v + Number.EPSILON) * f) / f;
 };
 
+/* 十进制字面量（允许科学计数法、正负号），拒绝 0x10 / Infinity / 1,000 等 Number() 的宽松写法。 */
+const DECIMAL_LITERAL = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+/* 单项输入绝对值上限：保证 downstream 的乘加、round(×1e6) 始终落在有限双精度范围内，不会溢出成 Infinity。 */
+const MAX_MAGNITUDE = 1e12;
+
 function requireNumber(v, label, { allowZero = false } = {}) {
-  const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+  let n = v;
+  if (typeof v === 'string') {
+    const s = v.trim();
+    if (!DECIMAL_LITERAL.test(s)) throw new InputError(`${label}必须为有限数字`);
+    n = Number(s);
+  }
   if (typeof n !== 'number' || !Number.isFinite(n)) throw new InputError(`${label}必须为有限数字`);
   if (n < 0 || (!allowZero && n === 0)) throw new InputError(`${label}必须${allowZero ? '大于或等于0' : '大于0'}`);
+  if (n > MAX_MAGNITUDE) throw new InputError(`${label}超出可计算范围（不得大于 1e12）`);
   return n;
 }
 
@@ -1142,6 +1153,13 @@ function carbonAccount(args) {
   });
 
   const total = byScope.scope1 + byScope.scope2 + byScope.scope3;
+  let intensity = null;
+  if (revenue !== undefined) {
+    const rawIntensity = total / revenue;
+    // 营收是唯一由用户输入作除数的量：极小正数（如 1e-300）会让强度溢出为 Infinity。
+    if (!Number.isFinite(rawIntensity)) throw new InputError('revenue（营业收入，万元）过小，排放强度超出可计算范围');
+    intensity = { value: round(rawIntensity, 4), unit: 'tCO2e/万元营业收入', revenueWanYuan: revenue };
+  }
   return {
     ok: true,
     totalTCO2e: round(total, 4),
@@ -1151,9 +1169,7 @@ function carbonAccount(args) {
       scope2: round(byScope.scope2, 4),
       scope3: round(byScope.scope3, 4),
     },
-    intensity: revenue !== undefined
-      ? { value: round(total / revenue, 4), unit: 'tCO2e/万元营业收入', revenueWanYuan: revenue }
-      : null,
+    intensity,
     gridFactor: { region: region.name, value: region.value, unit: 'kgCO2/kWh', year: GRID_FACTORS.year, source: SOURCES.gridFactor2023.label, sourceUrl: SOURCES.gridFactor2023.url },
     items,
     notes: [
@@ -1596,7 +1612,8 @@ function lawHay(entry) {
 
 function legalSearch(args) {
   if (!isObj(args)) throw new InputError('参数必须为对象');
-  const query = String(args.query ?? '').trim();
+  if (typeof args.query !== 'string') throw new InputError('query 必须为字符串（检索关键词或问题）');
+  const query = args.query.trim();
   if (!query) throw new InputError('query 不能为空');
   const source = args.source === undefined || args.source === null || args.source === '' ? 'all' : String(args.source).trim();
   const jurisdictionRaw = args.jurisdiction === undefined || args.jurisdiction === null || args.jurisdiction === '' ? DEFAULT_JURISDICTION : args.jurisdiction;
@@ -1608,8 +1625,12 @@ function legalSearch(args) {
   const isCN = jurisdiction === 'CN';
   if (!['all', 'code', 'carbon'].includes(source)) throw new InputError('source 仅支持：all、code、carbon');
   if (!isCN && source !== 'all') throw new InputError('source=code / carbon 仅适用于中国大陆法规库；其他法域请使用 source=all（或不传）');
-  const limit = args.limit === undefined || args.limit === null || args.limit === '' ? 6 : Number(args.limit);
-  if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new InputError('limit 必须为 1–20 的整数');
+  // 只接受数字或纯整数字符串，避免 limit: true（Number(true)===1）之类的隐式转换蒙混过关。
+  const rawLimit = args.limit === undefined || args.limit === null || args.limit === '' ? 6
+    : typeof args.limit === 'number' ? args.limit
+      : typeof args.limit === 'string' && /^\s*\d+\s*$/.test(args.limit) ? Number(args.limit) : NaN;
+  if (!Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > 20) throw new InputError('limit 必须为 1–20 的整数');
+  const limit = rawLimit;
 
   const memoKey = `${jurisdiction}\u0000${source}\u0000${limit}\u0000${query}`;
   const cached = LAW_MEMO.get(memoKey);
@@ -1665,7 +1686,7 @@ function legalSearch(args) {
   const officialSources = pack.sources.map((s) => ({
     name: s.title,
     nameZh: s.titleZh,
-    ...(isCN ? { info: s.id === 'code' ? `${CODE_INFO.adopted}通过，${CODE_INFO.effective}施行` : undefined } : {}),
+    ...(isCN && s.id === 'code' ? { info: `${CODE_INFO.adopted}通过，${CODE_INFO.effective}施行` } : {}),
     url: s.url,
   }));
   const result = {
@@ -1940,8 +1961,10 @@ function hwEntry(entry) {
 
 function hazardousWasteLookup(args) {
   if (!isObj(args)) throw new InputError('参数必须为对象');
-  let code = args.code === undefined || args.code === null ? '' : String(args.code).trim();
-  const query = args.query === undefined || args.query === null ? '' : String(args.query).trim();
+  if (args.code !== undefined && args.code !== null && typeof args.code !== 'string') throw new InputError('code 必须为字符串（如“900-214-08”）');
+  if (args.query !== undefined && args.query !== null && typeof args.query !== 'string') throw new InputError('query 必须为字符串关键词（如“废机油”）');
+  let code = args.code === undefined || args.code === null ? '' : args.code.trim();
+  const query = args.query === undefined || args.query === null ? '' : args.query.trim();
   if (!code && !query) throw new InputError('请提供 code（危险废物代码）或 query（关键词），至少一个。');
   code = code.replace(/\s+/g, '');
 
@@ -2015,8 +2038,6 @@ const run = (fn) => async (args) => {
   }
 };
 
-const text = (lines) => ({ type: 'object' });
-
 const schema = (properties, required = []) => ({
   type: 'object',
   properties,
@@ -2028,8 +2049,18 @@ const str = (description, extra = {}) => ({ type: 'string', description, ...extr
 const num = (description, extra = {}) => ({ type: 'number', description, ...extra });
 const bool = (description) => ({ type: 'boolean', description });
 
+/** 统一工具外壳：parameters 来自 def.parameters；def.render 返回纯文本，由外壳包装为 MCP 文本块。 */
+const defineTool = (def) => ({
+  name: def.name,
+  description: def.description,
+  parameters: def.parameters,
+  output: { schema: { type: 'object' }, render: (args, value) => [{ type: 'text', text: def.render(args, value) }] },
+  host: 'independent',
+  execute: run(def.execute),
+});
+
 /* 1. 碳排放核算 ------------------------------------------------------ */
-const carbonAccountTool = {
+const carbonAccountTool = defineTool({
   name: 'carbon_account',
   description: '按活动数据 × 排放因子的方式初步核算企业温室气体排放（范围1/2/3，单位tCO2e）。外购电力可按全国或区域电网平均排放因子自动计算；其他活动须提供排放因子及单位。适合碳排放盘查、范围2电力排放测算和排放强度初步分析。',
   parameters: schema({
@@ -2050,9 +2081,7 @@ const carbonAccountTool = {
       }, ['scope', 'amount']),
     },
   }),
-  output: {
-    schema: { type: 'object' },
-    render: (_args, r) => {
+  render: (_args, r) => {
       const lines = [];
       lines.push(`【温室气体排放初步核算】`);
       lines.push(`合计：${fmt(r.totalTCO2e)} tCO2e（范围1 ${fmt(r.byScope.scope1)}｜范围2 ${fmt(r.byScope.scope2)}｜范围3 ${fmt(r.byScope.scope3)}）`);
@@ -2065,15 +2094,13 @@ const carbonAccountTool = {
       lines.push('说明：');
       r.notes.forEach((n) => lines.push(`- ${n}`));
       lines.push(`数据基准：${r.gridFactor.year}年电网因子；${r.disclaimer}`);
-      return [{ type: 'text', text: lines.join('\n') }];
-    },
+      return lines.join('\n');
   },
-  host: 'independent',
-  execute: run(carbonAccount),
-};
+  execute: carbonAccount,
+});
 
 /* 2. 碳市场履约评估 -------------------------------------------------- */
-const carbonMarketTool = {
+const carbonMarketTool = defineTool({
   name: 'carbon_market_compliance',
   description: '依据《碳排放权交易管理暂行条例（2026年修订）》和生态环境法典，评估全国碳市场重点排放单位的履约义务与缺口风险。可输入核查确认排放量、免费分配配额和市场价，计算配额缺口并测算逾期未改正的加重罚款区间；也可仅输出合规义务清单。',
   parameters: schema({
@@ -2082,9 +2109,7 @@ const carbonMarketTool = {
     marketPrice: num('清缴时限前1个月市场交易平均成交价格（元/吨），可选；提供后测算5–10倍加重罚款区间。'),
     hasDataQualityIssues: bool('是否存在数据质量控制、台账或排放报告真实性方面的问题线索。'),
   }),
-  output: {
-    schema: { type: 'object' },
-    render: (_args, r) => {
+  render: (_args, r) => {
       const lines = [];
       lines.push('【碳排放权交易履约初步评估】');
       lines.push(`状态：${r.status}`);
@@ -2106,15 +2131,13 @@ const carbonMarketTool = {
       lines.push(`提示：${r.deadlineNote}`);
       r.sources.forEach((s) => lines.push(`来源：${s.name}${s.info ? '（' + s.info + '）' : ''}${s.url ? ' ' + s.url : ''}`));
       lines.push(r.disclaimer);
-      return [{ type: 'text', text: lines.join('\n') }];
-    },
+      return lines.join('\n');
   },
-  host: 'independent',
-  execute: run(carbonMarketCompliance),
-};
+  execute: carbonMarketCompliance,
+});
 
 /* 3. 环评办理清单 ---------------------------------------------------- */
-const eiaTool = {
+const eiaTool = defineTool({
   name: 'eia_checklist',
   description: '依据生态环境法典和现行《建设项目环境影响评价分类管理名录》，生成建设项目环评办理流程清单：分类判定、编制与公众参与、审批时限、重大变动重新报批、批准超5年重新审核、环保设施“三同时”及竣工环保验收、后评价等，并提示不予批准情形和未批先建的法律责任。自动按2027年1月1日切换新版名录提示。',
   parameters: schema({
@@ -2122,9 +2145,7 @@ const eiaTool = {
     constructionNature: str('项目性质，默认“新建”。', { enum: ['新建', '改建', '扩建', '技术改造'] }),
     isSensitiveArea: bool('项目是否位于或邻近生态保护红线、自然保护地、饮用水水源保护区等敏感区域。'),
   }),
-  output: {
-    schema: { type: 'object' },
-    render: (_args, r) => {
+  render: (_args, r) => {
       const lines = [];
       lines.push('【建设项目环境影响评价办理清单】');
       lines.push(`项目类别：${r.category}｜项目性质：${r.nature}｜涉及敏感区域：${r.sensitiveArea ? '是' : '未说明'}`);
@@ -2139,23 +2160,19 @@ const eiaTool = {
       r.warnings.forEach((w) => lines.push(`- ${w}`));
       r.sources.forEach((s) => lines.push(`来源：${s.name}${s.info ? '（' + s.info + '）' : ''}${s.url ? ' ' + s.url : ''}`));
       lines.push(r.disclaimer);
-      return [{ type: 'text', text: lines.join('\n') }];
-    },
+      return lines.join('\n');
   },
-  host: 'independent',
-  execute: run(eiaChecklist),
-};
+  execute: eiaChecklist,
+});
 
 /* 4. 排污许可清单 ---------------------------------------------------- */
-const permitTool = {
+const permitTool = defineTool({
   name: 'permit_checklist',
   description: '依据生态环境法典排污许可相关规定，按重点管理、简化管理或排污登记三类生成排污单位合规义务清单，涵盖申请取证、自动监测联网、自行监测、台账保存5年、执行报告、许可证有效期与变更重新申请、监督检查等。',
   parameters: schema({
     level: str('排污许可管理类别：重点管理、简化管理或排污登记。', { enum: ['重点管理', '简化管理', '排污登记'] }),
   }, ['level']),
-  output: {
-    schema: { type: 'object' },
-    render: (_args, r) => {
+  render: (_args, r) => {
       const lines = [`【排污许可合规清单｜${r.level}】`];
       let phase = '';
       r.tasks.forEach((t, i) => {
@@ -2166,24 +2183,20 @@ const permitTool = {
       r.warnings.forEach((w) => lines.push(`- ${w}`));
       r.sources.forEach((s) => lines.push(`来源：${s.name}${s.info ? '（' + s.info + '）' : ''}${s.url ? ' ' + s.url : ''}`));
       lines.push(r.disclaimer);
-      return [{ type: 'text', text: lines.join('\n') }];
-    },
+      return lines.join('\n');
   },
-  host: 'independent',
-  execute: run(permitChecklist),
-};
+  execute: permitChecklist,
+});
 
 /* 5. 固废/危废清单 --------------------------------------------------- */
-const wasteTool = {
+const wasteTool = defineTool({
   name: 'solid_waste_checklist',
   description: '依据生态环境法典固体废物污染环境防治相关规定，生成一般工业固体废物与危险废物合规管理清单：危险特性识别、管理计划与申报、识别标志与台账、规范贮存、转移联单、持证经营、委托处置合同核实、应急预案等，并提示常见罚则。',
   parameters: schema({
     isHazardousWasteGenerator: bool('企业是否产生危险废物。'),
     isHazardousWasteOperator: bool('企业是否从事危险废物收集、贮存、利用、处置经营活动。'),
   }),
-  output: {
-    schema: { type: 'object' },
-    render: (_args, r) => {
+  render: (_args, r) => {
       const lines = ['【固体废物 / 危险废物合规清单】'];
       lines.push(`危废产生单位：${r.isHazardousWasteGenerator ? '是' : '未说明/否'}｜危废经营单位：${r.isHazardousWasteOperator ? '是' : '未说明/否'}`);
       let phase = '';
@@ -2195,23 +2208,19 @@ const wasteTool = {
       r.warnings.forEach((w) => lines.push(`- ${w}`));
       r.sources.forEach((s) => lines.push(`来源：${s.name}${s.info ? '（' + s.info + '）' : ''}${s.url ? ' ' + s.url : ''}`));
       lines.push(r.disclaimer);
-      return [{ type: 'text', text: lines.join('\n') }];
-    },
+      return lines.join('\n');
   },
-  host: 'independent',
-  execute: run(wasteChecklist),
-};
+  execute: wasteChecklist,
+});
 
 /* 6. 环境应急清单 ---------------------------------------------------- */
-const emergencyTool = {
+const emergencyTool = defineTool({
   name: 'emergency_response_checklist',
   description: '依据生态环境法典突发环境事件应急相关规定，生成企业环境应急管理清单：风险评估、应急预案编制与备案、应急物资队伍与演练、风险防控设施、事件响应与报告、事后评估修订及相关罚则。',
   parameters: schema({
     riskLevel: str('企业环境风险等级，默认“一般”。', { enum: ['一般', '较大', '重大'] }),
   }),
-  output: {
-    schema: { type: 'object' },
-    render: (_args, r) => {
+  render: (_args, r) => {
       const lines = [`【突发环境事件应急管理清单｜风险等级：${r.riskLevel}】`];
       let phase = '';
       r.tasks.forEach((t, i) => {
@@ -2222,15 +2231,13 @@ const emergencyTool = {
       r.warnings.forEach((w) => lines.push(`- ${w}`));
       r.sources.forEach((s) => lines.push(`来源：${s.name}${s.info ? '（' + s.info + '）' : ''}${s.url ? ' ' + s.url : ''}`));
       lines.push(r.disclaimer);
-      return [{ type: 'text', text: lines.join('\n') }];
-    },
+      return lines.join('\n');
   },
-  host: 'independent',
-  execute: run(emergencyChecklist),
-};
+  execute: emergencyChecklist,
+});
 
 /* 7. 环境空气达标判定 ------------------------------------------------ */
-const airTool = {
+const airTool = defineTool({
   name: 'air_quality_check',
   description: '按GB 3095-2026《环境空气质量标准》的一级/二级浓度限值，对SO2、NO2、CO、O3、PM10、PM2.5的监测浓度与对应平均时段限值作达标判定，输出超标倍数与余量。区分“过渡阶段”（标准实施之日起至2030-12-31）与“全面实施”（2031-01-01起）两套限值；2026版不再列TSP。',
   parameters: schema({
@@ -2240,24 +2247,20 @@ const airTool = {
     phase: str('标准实施阶段，默认“过渡阶段”。过渡阶段=标准实施之日起至2030-12-31；全面实施=2031-01-01起。', { enum: ['过渡阶段', '全面实施'] }),
     averagingPeriod: str('平均时段，默认“年均”。不同污染物支持的时段不同：CO无年均；O3无年均/24小时；PM10/PM2.5无1小时/8小时。', { enum: ['年均', '24小时', '1小时', '8小时'] }),
   }, ['pollutant', 'value']),
-  output: {
-    schema: { type: 'object' },
-    render: (_args, r) => {
+  render: (_args, r) => {
       const lines = [`【环境空气浓度达标判定】${r.standard}`];
       lines.push(`${r.pollutant}｜${r.standardLevel}标准｜${r.averagingPeriod}｜${r.phase}`);
       lines.push(`监测值 ${fmt(r.measuredValue, 6)} ${r.unit}；限值 ${fmt(r.limitValue, 6)} ${r.unit}`);
       lines.push(r.exceeded ? `判定：超过限值。超标 ${(r.exceedancePercent ?? 0).toFixed(2)}%，为限值的 ${fmt(r.exceedanceRatio, 3)} 倍。` : `判定：未超过限值（余量 ${fmt(r.margin, 6)} ${r.unit}）。`);
       lines.push(`阶段说明：${r.phaseNote}`);
       lines.push(`说明：${r.note}`);
-      return [{ type: 'text', text: lines.join('\n') }];
-    },
+      return lines.join('\n');
   },
-  host: 'independent',
-  execute: run(airCheck),
-};
+  execute: airCheck,
+});
 
 /* 8. 地表水达标判定 -------------------------------------------------- */
-const waterTool = {
+const waterTool = defineTool({
   name: 'surface_water_quality_check',
   description: '按GB 3838-2002《地表水环境质量标准》的I–V类限值，对pH、溶解氧、高锰酸盐指数、COD、氨氮、总磷、总磷(湖库)、石油类、挥发酚、粪大肠菌群等指标作达标判定，并推断该指标对应的水质类别。',
   parameters: schema({
@@ -2265,24 +2268,20 @@ const waterTool = {
     value: num('监测值（pH无量纲；溶解氧、高锰酸盐指数、COD、氨氮、总磷、石油类、挥发酚为mg/L；粪大肠菌群为个/L）。'),
     standardClass: str('适用的水质目标类别，默认III类。', { enum: ['I', 'II', 'III', 'IV', 'V'] }),
   }, ['indicator', 'value']),
-  output: {
-    schema: { type: 'object' },
-    render: (_args, r) => {
+  render: (_args, r) => {
       const lines = [`【地表水水质达标判定】${r.standard}`];
       lines.push(`指标：${r.indicator}｜监测值：${fmt(r.measuredValue, 6)} ${r.unit}｜目标类别：${r.standardClass}类｜限值：${r.limit} ${r.unit}`);
       lines.push(r.exceeded ? `判定：超过${r.standardClass}类限值。` : `判定：符合${r.standardClass}类限值。`);
       lines.push(`该指标推断类别：${r.inferredQualityClass}`);
       lines.push(`说明：${r.note}`);
       lines.push(`提示：${r.caveat}`);
-      return [{ type: 'text', text: lines.join('\n') }];
-    },
+      return lines.join('\n');
   },
-  host: 'independent',
-  execute: run(waterCheck),
-};
+  execute: waterCheck,
+});
 
 /* 9. 污水排放达标判定 ------------------------------------------------ */
-const wastewaterTool = {
+const wastewaterTool = defineTool({
   name: 'wastewater_discharge_check',
   description: '按GB 8978-1996《污水综合排放标准》一级/二级/三级最高允许排放浓度，对pH、COD、BOD5、SS、氨氮、总磷、石油类、动植物油排放浓度作达标判定并输出超标倍数。适用于综合性排污单位初步排查；行业标准、地方标准或排污许可证更严要求优先。',
   parameters: schema({
@@ -2290,29 +2289,25 @@ const wastewaterTool = {
     value: num('排放浓度（pH无量纲，其余mg/L）。'),
     grade: str('排放标准级别，默认“一级”。', { enum: ['一级', '二级', '三级'] }),
   }, ['pollutant', 'value']),
-  output: {
-    schema: { type: 'object' },
-    render: (_args, r) => {
+  render: (_args, r) => {
       const lines = [`【污水排放达标判定】${r.standard}`];
       if (r.applicable === false) {
         lines.push(`${r.pollutant}｜${r.grade}标准未规定该污染物排放限值（监测值 ${fmt(r.measuredValue, 6)} ${r.unit}）。`);
         lines.push(`说明：${r.note}`);
         lines.push(`提示：${r.caveat}`);
-        return [{ type: 'text', text: lines.join('\n') }];
+        return lines.join('\n');
       }
       lines.push(`${r.pollutant}｜监测值 ${fmt(r.measuredValue, 6)} ${r.unit}｜${r.grade}标准限值 ${r.limitValue} ${r.unit}`);
       lines.push(r.exceeded ? `判定：超过${r.grade}标准限值。超标 ${(r.exceedancePercent ?? 0).toFixed(2)}%。` : (r.exceedanceRatio !== null && r.exceedanceRatio !== undefined ? `判定：未超过${r.grade}标准限值（为限值的 ${fmt(r.exceedanceRatio, 3)} 倍）。` : `判定：未超过${r.grade}标准限值。`));
       lines.push(`说明：${r.note}`);
       lines.push(`提示：${r.caveat}`);
-      return [{ type: 'text', text: lines.join('\n') }];
-    },
+      return lines.join('\n');
   },
-  host: 'independent',
-  execute: run(wastewaterCheck),
-};
+  execute: wastewaterCheck,
+});
 
 /* 10. 噪声达标判定 --------------------------------------------------- */
-const noiseTool = {
+const noiseTool = defineTool({
   name: 'noise_emission_check',
   description: '按GB 12348-2008《工业企业厂界环境噪声排放标准》的0–4类声环境功能区昼间/夜间限值，对工业企业厂界环境噪声测量值作达标判定并计算超出分贝数。',
   parameters: schema({
@@ -2320,24 +2315,20 @@ const noiseTool = {
     period: str('监测时段：day（昼间，默认）或 night（夜间，通常22:00–次日6:00）。', { enum: ['day', 'night'] }),
     value: num('噪声测量值，单位dB(A)。'),
   }, ['value']),
-  output: {
-    schema: { type: 'object' },
-    render: (_args, r) => {
+  render: (_args, r) => {
       const lines = [`【工业企业厂界环境噪声达标判定】${r.standard}`];
       lines.push(`${r.areaClass}声环境功能区（${r.areaLabel}）｜${r.period === 'day' ? '昼间' : '夜间'}`);
       lines.push(`测量值 ${fmt(r.measuredValue, 2)} ${r.unit}｜限值 ${r.limitValue} ${r.unit}`);
       lines.push(r.exceeded ? `判定：超过限值 ${fmt(r.excessDb, 2)} dB(A)。` : `判定：未超过限值（余量 ${fmt(-r.excessDb, 2)} dB(A)）。`);
       lines.push(`说明：${r.note}`);
       lines.push(`提示：${r.caveat}`);
-      return [{ type: 'text', text: lines.join('\n') }];
-    },
+      return lines.join('\n');
   },
-  host: 'independent',
-  execute: run(noiseCheck),
-};
+  execute: noiseCheck,
+});
 
 /* 11. 法规要点检索 --------------------------------------------------- */
-const legalSearchTool = {
+const legalSearchTool = defineTool({
   name: 'env_law_search',
   description: '在内置的多法域环境法规要点库中检索条文要点。默认法域为中国大陆（《生态环境法典》与《碳排放权交易管理暂行条例（2026年修订）》）；可用 jurisdiction 选择 US（美国）、EU（欧盟）、GB（英国）、JP（日本）、CA（加拿大）、AU（澳大利亚）或 INT（国际公约与自愿标准兜底）。可按关键词或自然语言短句检索，按相关度返回至多20条；非中国法域仅支持 source=all。内容为要点摘录，须以官方现行文本为准。',
   parameters: schema({
@@ -2346,9 +2337,7 @@ const legalSearchTool = {
     source: str('选择适用的法律来源（仅中国大陆法域支持 code/carbon；其他法域仅支持 all）：all（默认，全部现行法规）、code（仅生态环境法典）、carbon（仅碳排放权交易管理暂行条例）。', { enum: ['all', 'code', 'carbon'] }),
     limit: { type: 'integer', description: '返回条数上限，1–20，默认6。', minimum: 1, maximum: 20 },
   }, ['query']),
-  output: {
-    schema: { type: 'object' },
-    render: (_args, r) => {
+  render: (_args, r) => {
       const isZh = r.packLanguage === 'zh-CN';
       const sourceLabel = isZh
         ? ({ all: '最新环境法规（全部）', code: '生态环境法典', carbon: '碳排放权交易管理暂行条例（2026年修订）' }[r.source] || r.source)
@@ -2367,15 +2356,13 @@ const legalSearchTool = {
       lines.push(isZh ? '官方来源：' : 'Official sources:');
       r.officialSources.forEach((s) => lines.push(`- ${isZh ? (s.nameZh || s.name) : s.name}${s.info ? '（' + s.info + '）' : ''} ${s.url ?? ''}`));
       lines.push(isZh ? (r.disclaimerZh || r.disclaimer) : r.disclaimer);
-      return [{ type: 'text', text: lines.join('\n') }];
-    },
+      return lines.join('\n');
   },
-  host: 'independent',
-  execute: run(legalSearch),
-};
+  execute: legalSearch,
+});
 
 /* 12. 空气质量指数 AQI（HJ 633-2026） --------------------------------- */
-const aqiTool = {
+const aqiTool = defineTool({
   name: 'air_quality_index',
   description: '按HJ 633-2026《环境空气质量指数（AQI）技术规定》计算空气质量分指数IAQI与AQI，输出级别、类别及首要污染物。支持“日报”（SO2、NO2、CO、PM10、PM2.5取24小时平均，O3取日最大8小时平均）和“实时报”（六项均取1小时平均；PM按表3注使用24小时断点）。按GB/T 8170修约后线性插值，结果一律向上进位取整；需同时提供六项浓度。',
   parameters: schema({
@@ -2387,9 +2374,7 @@ const aqiTool = {
     pm10: num('PM10浓度，μg/m³。日报为24小时平均，实时报为1小时平均。'),
     pm25: num('PM2.5浓度，μg/m³。日报为24小时平均，实时报为1小时平均。'),
   }, ['so2', 'no2', 'co', 'o3', 'pm10', 'pm25']),
-  output: {
-    schema: { type: 'object' },
-    render: (_args, r) => {
+  render: (_args, r) => {
       const lines = [`【空气质量指数 AQI】${r.standard}（${r.mode}）`];
       lines.push(`AQI = ${r.aqi}｜${r.level}｜${r.category}｜${r.primaryPollutantNote}`);
       lines.push('各污染物分指数：');
@@ -2398,15 +2383,13 @@ const aqiTool = {
       });
       lines.push(`说明：${r.note}`);
       lines.push(r.disclaimer);
-      return [{ type: 'text', text: lines.join('\n') }];
-    },
+      return lines.join('\n');
   },
-  host: 'independent',
-  execute: run(aqiCheck),
-};
+  execute: aqiCheck,
+});
 
 /* 13. 室内空气质量评价（GB/T 18883-2022） ----------------------------- */
-const indoorAirTool = {
+const indoorAirTool = defineTool({
   name: 'indoor_air_check',
   description: '按GB/T 18883-2022《室内空气质量标准》（2023-02-01实施）对住宅、办公建筑物等室内空气指标逐项判定。支持物理性指标（温度、相对湿度、风速按夏/冬季区分，新风量）、化学性指标（甲醛、苯、甲苯、二甲苯、TVOC、三氯乙烯、四氯乙烯、苯并[a]芘、PM10、PM2.5、臭氧、NO2、SO2、CO2、CO、氨）、生物性（细菌总数）与放射性（氡）。至少填写一项，仅对所填指标评价；工程验收应另按GB 50325-2020。',
   parameters: schema({
@@ -2434,9 +2417,7 @@ const indoorAirTool = {
     bacteria: num('细菌总数，CFU/m³，要求≤1500。'),
     radon: num('氡²²²Rn，Bq/m³，年平均参考水平，要求≤300。'),
   }),
-  output: {
-    schema: { type: 'object' },
-    render: (_args, r) => {
+  render: (_args, r) => {
       const lines = [`【室内空气质量评价】${r.standard}（${r.season}）`];
       lines.push(`结论：${r.overall}（已评价 ${r.assessedCount} 项，不符合 ${r.nonCompliant.length} 项）`);
       r.results.forEach((x) => {
@@ -2444,15 +2425,13 @@ const indoorAirTool = {
       });
       lines.push(`说明：${r.note}`);
       lines.push(r.disclaimer);
-      return [{ type: 'text', text: lines.join('\n') }];
-    },
+      return lines.join('\n');
   },
-  host: 'independent',
-  execute: run(indoorAirCheck),
-};
+  execute: indoorAirCheck,
+});
 
 /* 14. 地下水质量分类（GB/T 14848-2017） ------------------------------- */
-const groundwaterTool = {
+const groundwaterTool = defineTool({
   name: 'groundwater_quality_check',
   description: '按GB/T 14848-2017《地下水质量标准》表1常规指标，根据单指标监测值判定地下水质量类别（I～V类），并可与目标类别比较。支持pH、总硬度、溶解性总固体、硫酸盐、氯化物、铁、锰、氨氮、亚硝酸盐、硝酸盐、氟化物、挥发酚、耗氧量（CODMn）、钠、氰化物、总大肠菌群、菌落总数。仅覆盖部分表1指标，不含毒理学有机物、非常规指标及放射性；2024版尚为征求意见稿。',
   parameters: schema({
@@ -2460,9 +2439,7 @@ const groundwaterTool = {
     value: num('监测值；pH为无量纲，其余按标准单位（常用mg/L或CFU口径）。'),
     targetClass: str('可选，目标水质类别I～V；提供后判断该指标是否达到目标类别及更优。', { enum: ['I', 'II', 'III', 'IV', 'V'] }),
   }, ['indicator', 'value']),
-  output: {
-    schema: { type: 'object' },
-    render: (_args, r) => {
+  render: (_args, r) => {
       const lines = [`【地下水质量单指标分类】${r.standard}`];
       lines.push(`${r.indicator}：${fmt(r.value, 6)} ${r.unit} → 类别 ${r.qualityClass}`);
       if (r.rangeNote) lines.push(`判定说明：${r.rangeNote}`);
@@ -2471,24 +2448,20 @@ const groundwaterTool = {
       if (r.targetNote) lines.push(`目标类别：${r.targetNote}`);
       lines.push(`说明：${r.note}`);
       lines.push(r.disclaimer);
-      return [{ type: 'text', text: lines.join('\n') }];
-    },
+      return lines.join('\n');
   },
-  host: 'independent',
-  execute: run(groundwaterCheck),
-};
+  execute: groundwaterCheck,
+});
 
 /* 15. 危险废物名录查询（2025年版） ------------------------------------ */
-const hazardousWasteTool = {
+const hazardousWasteTool = defineTool({
   name: 'hazardous_waste_lookup',
   description: '查询《国家危险废物名录（2025年版）》（2025-01-01施行）常见条目：可按危险废物代码（如“900-214-08”）精确查询，或按关键词（如“废机油”“漆渣”“废活性炭”“废铅蓄电池”“实验室废液”）检索，返回废物类别、代码、描述、危险特性（T/C/I/R/In）与行业来源。仅摘录常见条目，检索不到不等于不属于危险废物；豁免管理须核对名录及豁免清单。',
   parameters: schema({
     code: str('危险废物代码，如“900-214-08”。'),
     query: str('关键词，如“废机油”“漆渣”“废活性炭”“废荧光灯管”“实验室废液”。'),
   }),
-  output: {
-    schema: { type: 'object' },
-    render: (_args, r) => {
+  render: (_args, r) => {
       const lines = [`【危险废物名录查询】${r.standard}（${r.effective}施行）`];
       if (r.queriedCode) lines.push(`查询代码：${r.queriedCode}`);
       if (r.query) lines.push(`查询关键词：${r.query}`);
@@ -2501,12 +2474,10 @@ const hazardousWasteTool = {
       });
       lines.push(`\n说明：${r.note}`);
       lines.push(r.disclaimer);
-      return [{ type: 'text', text: lines.join('\n') }];
-    },
+      return lines.join('\n');
   },
-  host: 'independent',
-  execute: run(hazardousWasteLookup),
-};
+  execute: hazardousWasteLookup,
+});
 
 const tools = [
   carbonAccountTool,
@@ -3008,18 +2979,7 @@ async function runProject(ctx, args, exec) {
     });
   }
 
-  let hazardMatches = 0;
-  const lookups = hazardLookupSpecs(args);
-  for (const lookup of lookups) {
-    const step = await runToolStep(ctx, exec, steps, {
-      id: lookup.id,
-      label: lookup.label,
-      tool: 'hazardous_waste_lookup',
-      group: '固废与危废',
-      args: lookup.args,
-    });
-    if (step.status === 'ok' && typeof step.value?.total === 'number') hazardMatches += step.value.total;
-  }
+  const { requested: hazardQueryCount, matched: hazardMatches } = await runHazardLookups(ctx, exec, steps, args, '固废与危废');
   const explicit = args.hazardousWaste && typeof args.hazardousWaste === 'object' ? args.hazardousWaste : {};
   const generator = explicit.generator !== undefined ? explicit.generator : (hazardMatches > 0 ? true : undefined);
   if (generator !== undefined || explicit.operator !== undefined) {
@@ -3045,7 +3005,7 @@ async function runProject(ctx, args, exec) {
       reason: '未提供危废产生/经营单位信息，且危废查询未匹配到常见条目，无法判定是否适用危废管理清单。',
     });
   }
-  if (lookups.length > 0 && hazardMatches === 0) {
+  if (hazardQueryCount > 0 && hazardMatches === 0) {
     notes.push('危险废物查询未匹配到摘录库条目；检索不到不等于不产生危险废物，请核对名录原文并据实设置 hazardousWaste.generator。');
   }
 
@@ -3074,16 +3034,15 @@ async function runProject(ctx, args, exec) {
   return finish(PROJECT_WORKFLOW, steps, notes);
 }
 
-async function addHazardLookups(ctx, exec, steps, args, group) {
-  for (const lookup of hazardLookupSpecs(args)) {
-    await runToolStep(ctx, exec, steps, {
-      id: lookup.id,
-      label: lookup.label,
-      tool: 'hazardous_waste_lookup',
-      group,
-      args: lookup.args,
-    });
+/** 依次执行危废代码/关键词查询，返回查询条数与命中总数（项目流水线用命中数决定固废清单的产生单位标志）。 */
+async function runHazardLookups(ctx, exec, steps, args, group) {
+  const lookups = hazardLookupSpecs(args);
+  let matched = 0;
+  for (const lookup of lookups) {
+    const step = await runToolStep(ctx, exec, steps, { id: lookup.id, label: lookup.label, tool: 'hazardous_waste_lookup', group, args: lookup.args });
+    if (step.status === 'ok' && typeof step.value?.total === 'number') matched += step.value.total;
   }
+  return { requested: lookups.length, matched };
 }
 
 async function runMonitoring(ctx, args, exec) {
@@ -3223,7 +3182,7 @@ async function runMonitoring(ctx, args, exec) {
     });
   }
 
-  await addHazardLookups(ctx, exec, steps, args, '固废与危废');
+  await runHazardLookups(ctx, exec, steps, args, '固废与危废');
 
   if (steps.length === 0) {
     throw new Error('未提供任何可执行的监测、碳核算或危废输入。请至少提供 aqi、air、wastewater、noise、surfaceWater、groundwater、indoor、carbon、carbonMarket、wasteCodes 或 wasteQueries 之一。');

@@ -23,10 +23,21 @@ const round = (v, d = 3) => {
   return Math.round((v + Number.EPSILON) * f) / f;
 };
 
+/* 十进制字面量（允许科学计数法、正负号），拒绝 0x10 / Infinity / 1,000 等 Number() 的宽松写法。 */
+const DECIMAL_LITERAL = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+/* 单项输入绝对值上限：保证 downstream 的乘加、round(×1e6) 始终落在有限双精度范围内，不会溢出成 Infinity。 */
+const MAX_MAGNITUDE = 1e12;
+
 function requireNumber(v, label, { allowZero = false } = {}) {
-  const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+  let n = v;
+  if (typeof v === 'string') {
+    const s = v.trim();
+    if (!DECIMAL_LITERAL.test(s)) throw new InputError(`${label}必须为有限数字`);
+    n = Number(s);
+  }
   if (typeof n !== 'number' || !Number.isFinite(n)) throw new InputError(`${label}必须为有限数字`);
   if (n < 0 || (!allowZero && n === 0)) throw new InputError(`${label}必须${allowZero ? '大于或等于0' : '大于0'}`);
+  if (n > MAX_MAGNITUDE) throw new InputError(`${label}超出可计算范围（不得大于 1e12）`);
   return n;
 }
 
@@ -139,6 +150,13 @@ export function carbonAccount(args) {
   });
 
   const total = byScope.scope1 + byScope.scope2 + byScope.scope3;
+  let intensity = null;
+  if (revenue !== undefined) {
+    const rawIntensity = total / revenue;
+    // 营收是唯一由用户输入作除数的量：极小正数（如 1e-300）会让强度溢出为 Infinity。
+    if (!Number.isFinite(rawIntensity)) throw new InputError('revenue（营业收入，万元）过小，排放强度超出可计算范围');
+    intensity = { value: round(rawIntensity, 4), unit: 'tCO2e/万元营业收入', revenueWanYuan: revenue };
+  }
   return {
     ok: true,
     totalTCO2e: round(total, 4),
@@ -148,9 +166,7 @@ export function carbonAccount(args) {
       scope2: round(byScope.scope2, 4),
       scope3: round(byScope.scope3, 4),
     },
-    intensity: revenue !== undefined
-      ? { value: round(total / revenue, 4), unit: 'tCO2e/万元营业收入', revenueWanYuan: revenue }
-      : null,
+    intensity,
     gridFactor: { region: region.name, value: region.value, unit: 'kgCO2/kWh', year: GRID_FACTORS.year, source: SOURCES.gridFactor2023.label, sourceUrl: SOURCES.gridFactor2023.url },
     items,
     notes: [
@@ -593,7 +609,8 @@ function lawHay(entry) {
 
 export function legalSearch(args) {
   if (!isObj(args)) throw new InputError('参数必须为对象');
-  const query = String(args.query ?? '').trim();
+  if (typeof args.query !== 'string') throw new InputError('query 必须为字符串（检索关键词或问题）');
+  const query = args.query.trim();
   if (!query) throw new InputError('query 不能为空');
   const source = args.source === undefined || args.source === null || args.source === '' ? 'all' : String(args.source).trim();
   const jurisdictionRaw = args.jurisdiction === undefined || args.jurisdiction === null || args.jurisdiction === '' ? DEFAULT_JURISDICTION : args.jurisdiction;
@@ -605,8 +622,12 @@ export function legalSearch(args) {
   const isCN = jurisdiction === 'CN';
   if (!['all', 'code', 'carbon'].includes(source)) throw new InputError('source 仅支持：all、code、carbon');
   if (!isCN && source !== 'all') throw new InputError('source=code / carbon 仅适用于中国大陆法规库；其他法域请使用 source=all（或不传）');
-  const limit = args.limit === undefined || args.limit === null || args.limit === '' ? 6 : Number(args.limit);
-  if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new InputError('limit 必须为 1–20 的整数');
+  // 只接受数字或纯整数字符串，避免 limit: true（Number(true)===1）之类的隐式转换蒙混过关。
+  const rawLimit = args.limit === undefined || args.limit === null || args.limit === '' ? 6
+    : typeof args.limit === 'number' ? args.limit
+      : typeof args.limit === 'string' && /^\s*\d+\s*$/.test(args.limit) ? Number(args.limit) : NaN;
+  if (!Number.isInteger(rawLimit) || rawLimit < 1 || rawLimit > 20) throw new InputError('limit 必须为 1–20 的整数');
+  const limit = rawLimit;
 
   const memoKey = `${jurisdiction}\u0000${source}\u0000${limit}\u0000${query}`;
   const cached = LAW_MEMO.get(memoKey);
@@ -662,7 +683,7 @@ export function legalSearch(args) {
   const officialSources = pack.sources.map((s) => ({
     name: s.title,
     nameZh: s.titleZh,
-    ...(isCN ? { info: s.id === 'code' ? `${CODE_INFO.adopted}通过，${CODE_INFO.effective}施行` : undefined } : {}),
+    ...(isCN && s.id === 'code' ? { info: `${CODE_INFO.adopted}通过，${CODE_INFO.effective}施行` } : {}),
     url: s.url,
   }));
   const result = {
@@ -937,8 +958,10 @@ function hwEntry(entry) {
 
 export function hazardousWasteLookup(args) {
   if (!isObj(args)) throw new InputError('参数必须为对象');
-  let code = args.code === undefined || args.code === null ? '' : String(args.code).trim();
-  const query = args.query === undefined || args.query === null ? '' : String(args.query).trim();
+  if (args.code !== undefined && args.code !== null && typeof args.code !== 'string') throw new InputError('code 必须为字符串（如“900-214-08”）');
+  if (args.query !== undefined && args.query !== null && typeof args.query !== 'string') throw new InputError('query 必须为字符串关键词（如“废机油”）');
+  let code = args.code === undefined || args.code === null ? '' : args.code.trim();
+  const query = args.query === undefined || args.query === null ? '' : args.query.trim();
   if (!code && !query) throw new InputError('请提供 code（危险废物代码）或 query（关键词），至少一个。');
   code = code.replace(/\s+/g, '');
 

@@ -8,6 +8,7 @@
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
   const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const pad2 = (n) => String(n).padStart(2, '0');
+  const toolNo = (name) => pad2(core.tools.findIndex((t) => t.name === name) + 1);
   const nextFrame = () => new Promise((resolve) => {
     const run = () => setTimeout(resolve, 0);
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run); else run();
@@ -56,7 +57,8 @@
     } catch (err) {
       out = text;
     }
-    if (tr && (typeof tr.translateReportToEnglish === 'function' || typeof tr.translateReportToJapanese === 'function')) {
+    // 词典/翻译器按需加载：未就绪时不写缓存，避免把原文永久缓存。
+    if (typeof tr.translateReportToEnglish === 'function' || typeof tr.translateReportToJapanese === 'function') {
       if (reportTextCache.size >= REPORT_CACHE_MAX) reportTextCache.clear();
       reportTextCache.set(key, out);
     }
@@ -867,10 +869,8 @@
       try { v = readValue(el); } catch (err) { throw new Error('字段「' + path + '」：' + err.message); }
       if (path === 'project.category' || path === 'project.constructionNature' || path === 'project.isSensitiveArea') {
         if (v !== undefined) args.project[path.slice('project.'.length)] = v;
-      } else if (path === 'p.carbonMarket.verifiedEmissions' || path === 'p.carbonMarket.allowance' || path === 'p.carbonMarket.marketPrice' || path === 'p.carbonMarket.hasDataQualityIssues') {
-        // 下方按模块复选框是否勾选后处理
       } else if (path.startsWith('p.carbonMarket.') || path.startsWith('p.carbon.')) {
-        // 下方按模块复选框是否勾选后处理
+        // 由 gatherCarbon / gatherCarbonMarket 按模块启用状态统一收集
       } else if (path.startsWith('p.hazardousWaste.queries')) {
         if (Array.isArray(v) && v.length) args.wasteQueries = v;
       } else if (path === 'p.hazardousWaste.operator') {
@@ -910,14 +910,18 @@
     return args;
   }
 
-  function validateProject(args) {
-    if (!args.project.category) return '请先选择项目的环评类别（报告书、报告表、登记表或不纳入）。';
+  function validateCarbon(args) {
     if (args.carbon && args.carbon.electricityKwh === undefined && args.carbon.revenue === undefined && !(args.carbon.activities && args.carbon.activities.length)) {
       return '已启用碳核算，请至少填写外购电量、营业收入或一条自定义活动数据。';
     }
-    if (args.carbonMarket) {
-      if (args.carbonMarket.verifiedEmissions === undefined || args.carbonMarket.allowance === undefined) return '碳市场模块需同时填写“核查确认排放量”和“免费分配配额”。';
-    }
+    if (args.carbonMarket && (args.carbonMarket.verifiedEmissions === undefined || args.carbonMarket.allowance === undefined)) return '碳市场模块需同时填写“核查确认排放量”和“免费分配配额”。';
+    return null;
+  }
+
+  function validateProject(args) {
+    if (!args.project.category) return '请先选择项目的环评类别（报告书、报告表、登记表或不纳入）。';
+    const carbonErr = validateCarbon(args);
+    if (carbonErr) return carbonErr;
     const hwEnabled = $('#project-form [data-enable="p.hazardousWaste"]').checked;
     // 仅勾选“从事危废经营活动”时也构成有效的危废模块输入，不强制再选关键词或代码。
     if (hwEnabled && args.hazardousWaste.operator !== true && !args.wasteQueries.length && !args.wasteCodes.length) return '已勾选危废查询，请至少选择一个关键词或添加一条危废代码。';
@@ -1087,12 +1091,8 @@
 
   function validateMonitoring(args) {
     if (!Object.keys(args).length) return '请至少启用一个评价模块（碳核算、碳市场、污水、噪声、空气、水环境、室内或危废查询）。';
-    if (args.carbon && args.carbon.electricityKwh === undefined && args.carbon.revenue === undefined && !(args.carbon.activities && args.carbon.activities.length)) {
-      return '已启用碳核算，请至少填写外购电量、营业收入或一条自定义活动数据。';
-    }
-    if (args.carbonMarket) {
-      if (args.carbonMarket.verifiedEmissions === undefined || args.carbonMarket.allowance === undefined) return '碳市场模块需同时填写“核查确认排放量”和“免费分配配额”。';
-    }
+    const carbonErr = validateCarbon(args);
+    if (carbonErr) return carbonErr;
     const enabledChecks = [
       ['m.wastewater', '污水排放', () => !args.wastewater || !args.wastewater.length],
       ['m.noise', '厂界噪声', () => !args.noise || !args.noise.length],
@@ -1352,7 +1352,7 @@
       html += '<div class="tool-group"><div class="tool-group-title"><span>' + esc(group.name) + '</span><small>' + pad2(toolsInGroup.length) + '</small></div>';
       for (const name of toolsInGroup) {
         const meta = TOOL_META[name] || { label: name, short: '' };
-        const idx = String(core.tools.findIndex((t) => t.name === name) + 1).padStart(2, '0');
+        const idx = toolNo(name);
         html += '<button type="button" class="tool-link' + (state.tool === name ? ' is-active' : '') + '" data-tool="' + esc(name) + '"><span class="tool-num">' + idx + '</span><span class="tool-link-copy"><b>' + esc(meta.label) + '</b><small>' + esc(meta.short) + '</small></span></button>';
       }
       html += '</div>';
@@ -1365,7 +1365,7 @@
     if (!tool) return;
     state.tool = toolName;
     const meta = TOOL_META[toolName] || { label: toolName, group: '', blurb: '' };
-    const idx = pad2(core.tools.findIndex((t) => t.name === toolName) + 1);
+    const idx = toolNo(toolName);
     const workspace = $('#tool-workspace');
     if (!workspace) return;
     workspace.innerHTML = '<div class="tool-head"><div><span class="eyebrow">工具 ' + idx + ' · ' + esc(meta.group) + '</span><h2>' + esc(meta.label) + '</h2><p>' + esc(tool.description || meta.blurb) + '</p></div><span class="tool-code">' + esc(tool.name) + '</span></div>' +
@@ -1538,7 +1538,7 @@
 
   function renderSingleToolResult(panel, tool, args, value, text, ms) {
     const meta = TOOL_META[tool.name] || { label: tool.name, group: '工具' };
-    const idx = pad2(core.tools.findIndex((t) => t.name === tool.name) + 1);
+    const idx = toolNo(tool.name);
     const duration = ms < 10 ? '<10 ms' : Math.round(ms) + ' ms';
     const displayLabel = uiT(meta.label);
     const displayShort = uiT(meta.short || '');
@@ -1574,78 +1574,65 @@
     }
   }
 
-  async function runProject() {
-    const form = $('#project-form');
-    const panel = $('#project-result');
+  /** 两条流水线共用的运行外壳：收集校验 → 运行占位 → 执行 → 渲染 → 最近记录 → 提示。 */
+  async function runPipeline(kind, cfg) {
+    const form = cfg.form();
+    const panel = cfg.panel();
     if (!form || !panel) return;
     let args;
-    try {
-      args = gatherProject(form);
-      const err = validateProject(args);
-      if (err) throw new Error(err);
-    } catch (error) {
-      showError(panel, error && error.message ? error.message : String(error));
-      toast(error && error.message ? error.message : '输入有误', true);
-      return;
-    }
-    const token = ++state.runs.project;
-    setBusy('#project-run', true);
-    showLoading(panel, pickLang('正在运行项目合规流水线', 'Running the project compliance workflow', 'プロジェクト環境コンプライアンスを実行中'), pickLang('依次调用环评、排污许可、固废危废、环境应急、碳核算与法规检索工具…', 'Calling the EIA, permit, waste, emergency, carbon and legal research tools in sequence…', '環境アセスメント、排出許可、廃棄物、環境緊急対応、炭素会計、法令検索ツールを順に呼び出します…'));
+    try { args = cfg.gather(form); const err = cfg.validate(args); if (err) throw new Error(err); }
+    catch (error) { showError(panel, error && error.message ? error.message : String(error)); toast(error && error.message ? error.message : '输入有误', true); return; }
+    const token = ++state.runs[kind];
+    setBusy(cfg.runButton, true);
+    showLoading(panel, cfg.loading.title(), cfg.loading.sub());
     await nextFrame();
-    const start = performance.now();
     try {
-      const result = await PIPELINE_BY_NAME.get('env_project_pipeline').execute(args, { signal: new AbortController().signal });
-      if (token !== state.runs.project) return;
-      const opts = pipelineOpts('project', args, result);
-      state.last.project = { kind: 'project', args, result };
+      const result = await PIPELINE_BY_NAME.get(cfg.pipeline).execute(args, { signal: new AbortController().signal });
+      if (token !== state.runs[kind]) return;
+      const opts = pipelineOpts(kind, args, result);
+      state.last[kind] = { kind, args, result };
       renderPipelineResult(panel, result, opts);
-      addRecent({ type: 'project', title: opts.title, subtitle: opts.subtitle, steps: result.counts.ok + '/' + result.counts.total + ' ' + pickLang('步', 'steps', 'ステップ'), warn: !result.ok, time: Date.now(), args });
-      toast(result.ok ? pickLang('项目合规流水线已运行完成', 'The project compliance workflow has completed', 'プロジェクト環境コンプライアンスの実行が完了しました') : pickLang('流水线已运行完成，但有步骤未成功，请查看结果', 'The workflow completed, but some steps were not successful. Please review the results.', 'ワークフローは完了しましたが、一部のステップが成功しませんでした。結果をご確認ください。'), !result.ok);
+      addRecent(cfg.recent(args, result, opts));
+      toast(result.ok ? cfg.toast.ok() : cfg.toast.bad(), !result.ok);
     } catch (error) {
-      if (token !== state.runs.project) return;
+      if (token !== state.runs[kind]) return;
       showError(panel, error && error.message ? error.message : String(error));
       toast(pickLang('运行失败，请查看结果', 'Run failed. Please review the results.', '実行に失敗しました。結果をご確認ください。'), true);
-    } finally {
-      if (token === state.runs.project) setBusy('#project-run', false);
-    }
+    } finally { if (token === state.runs[kind]) setBusy(cfg.runButton, false); }
   }
 
-  async function runMonitoring() {
-    const form = $('#monitoring-form');
-    const panel = $('#monitoring-result');
-    if (!form || !panel) return;
-    let args;
-    try {
-      args = gatherMonitoring(form);
-      const err = validateMonitoring(args);
-      if (err) throw new Error(err);
-    } catch (error) {
-      showError(panel, error && error.message ? error.message : String(error));
-      toast(error && error.message ? error.message : '输入有误', true);
-      return;
-    }
-    const token = ++state.runs.monitoring;
-    setBusy('#monitoring-run', true);
-    showLoading(panel, pickLang('正在运行监测与碳核算流水线', 'Running the monitoring and carbon accounting workflow', 'モニタリング・炭素会計ワークフローを実行中'), pickLang('依次调用碳核算、碳市场、污水、噪声、空气、水环境、室内空气与危废工具…', 'Calling the carbon, carbon market, wastewater, noise, air, water, indoor air and hazardous waste tools in sequence…', '炭素会計、炭素市場、排水、騒音、大気、水環境、室内空気、有害廃棄物ツールを順に呼び出します…'));
-    await nextFrame();
-    try {
-      const result = await PIPELINE_BY_NAME.get('env_monitoring_pipeline').execute(args, { signal: new AbortController().signal });
-      if (token !== state.runs.monitoring) return;
-      const opts = pipelineOpts('monitoring', args, result);
-      state.last.monitoring = { kind: 'monitoring', args, result };
-      renderPipelineResult(panel, result, opts);
+  const stepsLabel = (result) => result.counts.ok + '/' + result.counts.total + ' ' + pickLang('步', 'steps', 'ステップ');
+  const PARTIAL_TOAST = () => pickLang('流水线已运行完成，但有步骤未成功，请查看结果', 'The workflow completed, but some steps were not successful. Please review the results.', 'ワークフローは完了しましたが、一部のステップが成功しませんでした。結果をご確認ください。');
+
+  const runProject = () => runPipeline('project', {
+    form: () => $('#project-form'), panel: () => $('#project-result'), runButton: '#project-run',
+    gather: gatherProject, validate: validateProject, pipeline: 'env_project_pipeline',
+    loading: {
+      title: () => pickLang('正在运行项目合规流水线', 'Running the project compliance workflow', 'プロジェクト環境コンプライアンスを実行中'),
+      sub: () => pickLang('依次调用环评、排污许可、固废危废、环境应急、碳核算与法规检索工具…', 'Calling the EIA, permit, waste, emergency, carbon and legal research tools in sequence…', '環境アセスメント、排出許可、廃棄物、環境緊急対応、炭素会計、法令検索ツールを順に呼び出します…'),
+    },
+    recent: (args, result, opts) => ({ type: 'project', title: opts.title, subtitle: opts.subtitle, steps: stepsLabel(result), warn: !result.ok, time: Date.now(), args }),
+    toast: { ok: () => pickLang('项目合规流水线已运行完成', 'The project compliance workflow has completed', 'プロジェクト環境コンプライアンスの実行が完了しました'), bad: PARTIAL_TOAST },
+  });
+
+  const runMonitoring = () => runPipeline('monitoring', {
+    form: () => $('#monitoring-form'), panel: () => $('#monitoring-result'), runButton: '#monitoring-run',
+    gather: gatherMonitoring, validate: validateMonitoring, pipeline: 'env_monitoring_pipeline',
+    loading: {
+      title: () => pickLang('正在运行监测与碳核算流水线', 'Running the monitoring and carbon accounting workflow', 'モニタリング・炭素会計ワークフローを実行中'),
+      sub: () => pickLang('依次调用碳核算、碳市场、污水、噪声、空气、水环境、室内空气与危废工具…', 'Calling the carbon, carbon market, wastewater, noise, air, water, indoor air and hazardous waste tools in sequence…', '炭素会計、炭素市場、排水、騒音、大気、水環境、室内空気、有害廃棄物ツールを順に呼び出します…'),
+    },
+    recent: (args, result, opts) => {
       const active = [];
-      if (args.carbon) active.push(pickLang('碳核算', 'Carbon accounting', '炭素会計')); if (args.wastewater) active.push(pickLang('污水', 'Wastewater', '排水')); if (args.noise) active.push(pickLang('噪声', 'Noise', '騒音')); if (args.aqi) active.push('AQI'); if (args.surfaceWater) active.push(pickLang('地表水', 'Surface water', '地表水')); if (args.groundwater) active.push(pickLang('地下水', 'Groundwater', '地下水')); if (args.indoor) active.push(pickLang('室内空气', 'Indoor air', '室内空気'));
-      addRecent({ type: 'monitoring', title: opts.title, subtitle: active.slice(0, 3).join(' / ') + (active.length > 3 ? pickLang(' 等', ' etc.', ' など') : ''), steps: result.counts.ok + '/' + result.counts.total + ' ' + pickLang('步', 'steps', 'ステップ'), warn: !result.ok, time: Date.now(), args });
-      toast(result.ok ? pickLang('监测与碳核算流水线已运行完成', 'The monitoring and carbon accounting workflow has completed', 'モニタリング・炭素会計ワークフローの実行が完了しました') : pickLang('流水线已运行完成，但有步骤未成功，请查看结果', 'The workflow completed, but some steps were not successful. Please review the results.', 'ワークフローは完了しましたが、一部のステップが成功しませんでした。結果をご確認ください。'), !result.ok);
-    } catch (error) {
-      if (token !== state.runs.monitoring) return;
-      showError(panel, error && error.message ? error.message : String(error));
-      toast(pickLang('运行失败，请查看结果', 'Run failed. Please review the results.', '実行に失敗しました。結果をご確認ください。'), true);
-    } finally {
-      if (token === state.runs.monitoring) setBusy('#monitoring-run', false);
-    }
-  }
+      const push = (cond, ...labels) => { if (cond) active.push(pickLang(...labels)); };
+      push(args.carbon, '碳核算', 'Carbon accounting', '炭素会計'); push(args.wastewater, '污水', 'Wastewater', '排水'); push(args.noise, '噪声', 'Noise', '騒音');
+      if (args.aqi) active.push('AQI');
+      push(args.surfaceWater, '地表水', 'Surface water', '地表水'); push(args.groundwater, '地下水', 'Groundwater', '地下水'); push(args.indoor, '室内空气', 'Indoor air', '室内空気');
+      const subtitle = active.slice(0, 3).join(' / ') + (active.length > 3 ? pickLang(' 等', ' etc.', ' など') : '');
+      return { type: 'monitoring', title: opts.title, subtitle, steps: stepsLabel(result), warn: !result.ok, time: Date.now(), args };
+    },
+    toast: { ok: () => pickLang('监测与碳核算流水线已运行完成', 'The monitoring and carbon accounting workflow has completed', 'モニタリング・炭素会計ワークフローの実行が完了しました'), bad: PARTIAL_TOAST },
+  });
 
   async function runTool(tool) {
     const form = $('#tool-form');
@@ -2183,11 +2170,8 @@
 
   function boot() {
     // 非中文界面：先按需载入界面词典 / 报告翻译器（首次打开非中文浏览器时），再初始化渲染。
-    if (I18N && I18N.lang !== 'zh' && typeof I18N.ensureLanguagePack === 'function') {
-      I18N.ensureLanguagePack(I18N.lang).then(init, init);
-    } else {
-      init();
-    }
+    if (I18N && I18N.lang !== 'zh' && typeof I18N.ensureLanguagePack === 'function') I18N.ensureLanguagePack(I18N.lang).then(init, init);
+    else init();
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
