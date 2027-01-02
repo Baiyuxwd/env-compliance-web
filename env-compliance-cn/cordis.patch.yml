@@ -1,0 +1,3 @@
+- insert:
+    - id: env-compliance-cn
+      name: '@local/env-compliance-cn'

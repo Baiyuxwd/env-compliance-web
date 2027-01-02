@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Environmental Compliance Pipelines",
+    "description": "Chains tools registered by environment plugins into repeatable pipelines: project environmental compliance (EIA, permit, hazardous waste lookup, solid waste, emergency response, carbon accounting, carbon market, legal search) and monitoring plus carbon accounting (carbon, wastewater, noise, AQI, air compliance, surface water, groundwater, indoor air, hazardous waste lookup). Steps call registered tools in order and report per-step status, missing tools, and failures."
+  }
+}

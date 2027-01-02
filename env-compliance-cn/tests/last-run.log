@@ -1,0 +1,51 @@
+PASS carbon_account -> 【温室气体排放初步核算】
+PASS carbon_account -> 【温室气体排放初步核算】
+PASS carbon_market_compliance -> 【碳排放权交易履约初步评估】
+PASS carbon_market_compliance -> 【碳排放权交易履约初步评估】
+PASS carbon_market_compliance -> 【碳排放权交易履约初步评估】
+PASS eia_checklist -> 【建设项目环境影响评价办理清单】
+PASS permit_checklist -> 【排污许可合规清单｜重点管理】
+PASS solid_waste_checklist -> 【固体废物 / 危险废物合规清单】
+PASS emergency_response_checklist -> 【突发环境事件应急管理清单｜风险等级：重大】
+PASS air_quality_check -> 【环境空气浓度达标判定】GB 3095-2026《环境空气质量标准》
+PASS air_quality_check -> 【环境空气浓度达标判定】GB 3095-2026《环境空气质量标准》
+PASS air_quality_check -> 【环境空气浓度达标判定】GB 3095-2026《环境空气质量标准》
+PASS air_quality_check -> 【环境空气浓度达标判定】GB 3095-2026《环境空气质量标准》
+PASS surface_water_quality_check -> 【地表水水质达标判定】GB 3838-2002《地表水环境质量标准》
+PASS surface_water_quality_check -> 【地表水水质达标判定】GB 3838-2002《地表水环境质量标准》
+PASS surface_water_quality_check -> 【地表水水质达标判定】GB 3838-2002《地表水环境质量标准》
+PASS surface_water_quality_check -> 【地表水水质达标判定】GB 3838-2002《地表水环境质量标准》
+PASS wastewater_discharge_check -> 【污水排放达标判定】GB 8978-1996《污水综合排放标准》
+PASS wastewater_discharge_check -> 【污水排放达标判定】GB 8978-1996《污水综合排放标准》
+PASS wastewater_discharge_check -> 【污水排放达标判定】GB 8978-1996《污水综合排放标准》
+PASS noise_emission_check -> 【工业企业厂界环境噪声达标判定】GB 12348-2008《工业企业厂界环境噪声排放标准》
+PASS env_law_search -> 【环境法规要点检索】查询：“未批先建 罚款”｜来源：all｜命中 13 条，返回 3 条（库内共 36 条）
+PASS env_law_search -> 【环境法规要点检索】查询：“危险废物 转移联单”｜来源：code｜命中 3 条，返回 3 条（库内共 29 条）
+PASS env_law_search -> 【环境法规要点检索】查询：“配额清缴”｜来源：carbon｜命中 4 条，返回 4 条（库内共 7 条）
+PASS air_quality_index -> 【空气质量指数 AQI】HJ 633-2026《环境空气质量指数（AQI）技术规定》（日报）
+PASS air_quality_index -> 【空气质量指数 AQI】HJ 633-2026《环境空气质量指数（AQI）技术规定》（日报）
+PASS air_quality_index -> 【空气质量指数 AQI】HJ 633-2026《环境空气质量指数（AQI）技术规定》（实时报）
+PASS indoor_air_check -> 【室内空气质量评价】GB/T 18883-2022《室内空气质量标准》（夏季）
+PASS indoor_air_check -> 【室内空气质量评价】GB/T 18883-2022《室内空气质量标准》（冬季）
+PASS indoor_air_check -> 【室内空气质量评价】GB/T 18883-2022《室内空气质量标准》（夏季）
+PASS groundwater_quality_check -> 【地下水质量单指标分类】GB/T 14848-2017《地下水质量标准》
+PASS groundwater_quality_check -> 【地下水质量单指标分类】GB/T 14848-2017《地下水质量标准》
+PASS groundwater_quality_check -> 【地下水质量单指标分类】GB/T 14848-2017《地下水质量标准》
+PASS groundwater_quality_check -> 【地下水质量单指标分类】GB/T 14848-2017《地下水质量标准》
+PASS hazardous_waste_lookup -> 【危险废物名录查询】《国家危险废物名录（2025年版）》（2025-01-01施行）
+PASS hazardous_waste_lookup -> 【危险废物名录查询】《国家危险废物名录（2025年版）》（2025-01-01施行）
+PASS hazardous_waste_lookup -> 【危险废物名录查询】《国家危险废物名录（2025年版）》（2025-01-01施行）
+PASS carbon_account rejects invalid input
+PASS carbon_account rejects invalid input
+PASS air_quality_check rejects invalid input
+PASS permit_checklist rejects invalid input
+PASS env_law_search rejects invalid input
+PASS noise_emission_check rejects invalid input
+PASS air_quality_check rejects invalid input
+PASS air_quality_check rejects invalid input
+PASS air_quality_index rejects invalid input
+PASS indoor_air_check rejects invalid input
+PASS groundwater_quality_check rejects invalid input
+PASS hazardous_waste_lookup rejects invalid input
+
+All smoke checks passed (50).

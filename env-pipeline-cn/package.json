@@ -1,0 +1,38 @@
+{
+  "name": "@local/env-pipeline-cn",
+  "version": "1.0.1",
+  "private": true,
+  "type": "module",
+  "description": "环境合规流水线编排插件：把已安装环境插件注册的工具按“项目合规”“监测与碳核算”两条链路顺序串联并汇总，支持状态诊断。",
+  "license": "UNLICENSED",
+  "keywords": [
+    "dsh",
+    "dsh-bundle",
+    "environment",
+    "pipeline",
+    "orchestration",
+    "china"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.5 || 0.4.0-rc.1 || >=0.4.0-rc.2 <0.5.0-0"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "pipeline.js",
+    "locale",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "name": "@local/env-compliance-cn",
+  "version": "1.1.1",
+  "private": true,
+  "type": "module",
+  "description": "环境工程与合规管理插件：碳核算、碳市场履约、环评、排污许可、固废危废、环境应急、空气/AQI/室内空气/地下水/地表水/污水/噪声评价、危废名录查询与法规要点检索",
+  "license": "UNLICENSED",
+  "keywords": [
+    "dsh",
+    "dsh-bundle",
+    "environment",
+    "compliance",
+    "carbon",
+    "eia",
+    "china"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.5 || 0.4.0-rc.1 || >=0.4.0-rc.2 <0.5.0-0"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "tools.js",
+    "lib",
+    "locale",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "cordis.patch.yml"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
